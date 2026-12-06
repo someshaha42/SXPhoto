@@ -43,7 +43,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -218,54 +220,99 @@ fun UniversalCropViewport(
                     .pointerInput(gestureKey, state) {
                         val startSlopPx = (viewConfiguration.touchSlop * 0.65f).coerceAtLeast(5f)
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = false)
                             var movingFrame = false
                             var decided = false
                             var wasMultiTouch = false
                             var accumPan = Offset.Zero
+                            var activeSingleId = down.id
+                            var prevPinchIds = emptySet<PointerId>()
+                            var prevPinchCentroid: Offset? = null
+                            var prevPinchSpan: Float? = null
                             do {
                                 val event = awaitPointerEvent()
-                                val pressed = event.changes.count { it.pressed }
+                                val pressedChanges = event.changes.filter { it.pressed }
+                                val pressed = pressedChanges.size
                                 val curState = liveState
                                 if (pressed >= 2) {
                                     decided = true
                                     movingFrame = false
                                     wasMultiTouch = true
-                                    val zoom = event.calculateZoom()
-                                    val pan = event.calculatePan()
-                                    val centroid = event.calculateCentroid(useCurrent = true)
-                                    if (zoom != 1f || pan != Offset.Zero) {
-                                        val w = size.width.coerceAtLeast(1).toFloat()
-                                        val h = size.height.coerceAtLeast(1).toFloat()
-                                        val prevScale = curState.imgScale
-                                        val nextScale = (prevScale * zoom).coerceIn(curState.minScale, curState.maxScale)
-                                        val ratio = nextScale / prevScale.coerceAtLeast(0.01f)
-                                        val cxN = if (centroid != Offset.Unspecified) (centroid.x / w) else 0.5f
-                                        val cyN = if (centroid != Offset.Unspecified) (centroid.y / h) else 0.5f
-                                        val dxN = pan.x / w
-                                        val dyN = pan.y / h
-                                        val maxPan = if (curState.clampToUnitBounds && nextScale >= 1f) {
-                                            max(0.5f, (nextScale - 1f) * 0.5f)
-                                        } else {
-                                            max(0.5f, abs(nextScale - 1f) * 0.5f + 0.5f)
-                                        }
-                                        curState.imgScale = nextScale
-                                        curState.panXNorm = (dxN + (cxN - 0.5f) * (1f - ratio) + curState.panXNorm * ratio)
-                                            .coerceIn(-maxPan, maxPan)
-                                        curState.panYNorm = (dyN + (cyN - 0.5f) * (1f - ratio) + curState.panYNorm * ratio)
-                                            .coerceIn(-maxPan, maxPan)
-                                        event.changes.forEach { it.consume() }
+                                    val curIds = pressedChanges.mapTo(HashSet()) { it.id }
+                                    var sumX = 0f
+                                    var sumY = 0f
+                                    for (ch in pressedChanges) {
+                                        sumX += ch.position.x
+                                        sumY += ch.position.y
                                     }
+                                    val curCentroid = Offset(sumX / pressed, sumY / pressed)
+                                    val curSpan = if (pressed == 2) {
+                                        (pressedChanges[0].position - pressedChanges[1].position).getDistance()
+                                    } else {
+                                        var rSum = 0f
+                                        for (ch in pressedChanges) {
+                                            rSum += (ch.position - curCentroid).getDistance()
+                                        }
+                                        rSum / pressed
+                                    }
+                                    val oldCentroid = prevPinchCentroid
+                                    val oldSpan = prevPinchSpan
+                                    if (prevPinchIds != curIds || oldCentroid == null || oldSpan == null || oldSpan < 10f || curSpan < 10f) {
+                                        prevPinchIds = curIds
+                                        prevPinchCentroid = curCentroid
+                                        prevPinchSpan = curSpan
+                                    } else {
+                                        val zoom = (curSpan / oldSpan).coerceIn(0.6f, 1.65f)
+                                        val pan = curCentroid - oldCentroid
+                                        if (zoom != 1f || pan != Offset.Zero) {
+                                            val w = size.width.coerceAtLeast(1).toFloat()
+                                            val h = size.height.coerceAtLeast(1).toFloat()
+                                            val prevScale = curState.imgScale.coerceAtLeast(0.01f)
+                                            val nextScale = (prevScale * zoom).coerceIn(curState.minScale, curState.maxScale)
+                                            val ratio = nextScale / prevScale
+                                            val cxPrevN = oldCentroid.x / w
+                                            val cyPrevN = oldCentroid.y / h
+                                            val dxN = pan.x / w
+                                            val dyN = pan.y / h
+                                            val maxPan = if (curState.clampToUnitBounds && nextScale >= 1f) {
+                                                max(0.5f, (nextScale - 1f) * 0.5f)
+                                            } else {
+                                                max(0.5f, abs(nextScale - 1f) * 0.5f + 0.5f)
+                                            }
+                                            curState.imgScale = nextScale
+                                            curState.panXNorm = ((curState.panXNorm - (cxPrevN - 0.5f)) * ratio + (cxPrevN - 0.5f) + dxN)
+                                                .coerceIn(-maxPan, maxPan)
+                                            curState.panYNorm = ((curState.panYNorm - (cyPrevN - 0.5f)) * ratio + (cyPrevN - 0.5f) + dyN)
+                                                .coerceIn(-maxPan, maxPan)
+                                        }
+                                        prevPinchCentroid = curCentroid
+                                        prevPinchSpan = curSpan
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 } else if (pressed == 1) {
+                                    prevPinchIds = emptySet()
+                                    prevPinchCentroid = null
+                                    prevPinchSpan = null
+                                    val single = pressedChanges.first()
                                     if (wasMultiTouch) {
+                                        wasMultiTouch = false
+                                        activeSingleId = single.id
+                                        decided = false
+                                        movingFrame = false
+                                        accumPan = Offset.Zero
                                         continue
                                     }
-                                    val pan = event.calculatePan()
+                                    if (single.id != activeSingleId) {
+                                        activeSingleId = single.id
+                                        accumPan = Offset.Zero
+                                        continue
+                                    }
+                                    val pan = single.position - single.previousPosition
                                     if (!decided) {
                                         accumPan += pan
                                         if (accumPan.getDistance() >= startSlopPx) {
                                             decided = true
-                                            val p = event.changes.first().position
+                                            val p = single.position
                                             val nx = p.x / size.width.coerceAtLeast(1)
                                             val ny = p.y / size.height.coerceAtLeast(1)
                                             val f = curState.frame
@@ -283,11 +330,15 @@ fun UniversalCropViewport(
                                                 val nt = (f.top + dyN).coerceIn(0f, (1f - fh).coerceAtLeast(0f))
                                                 curState.frame = ImageCropRect(nl, nt, nl + fw, nt + fh)
                                             } else if (abs(curState.imgScale - 1f) > 0.01f) {
-                                                val maxPan = max(0.5f, abs(curState.imgScale - 1f) * 0.5f + 0.5f)
+                                                val maxPan = if (curState.clampToUnitBounds && curState.imgScale >= 1f) {
+                                                    max(0.5f, (curState.imgScale - 1f) * 0.5f)
+                                                } else {
+                                                    max(0.5f, abs(curState.imgScale - 1f) * 0.5f + 0.5f)
+                                                }
                                                 curState.panXNorm = (curState.panXNorm + dxN).coerceIn(-maxPan, maxPan)
                                                 curState.panYNorm = (curState.panYNorm + dyN).coerceIn(-maxPan, maxPan)
                                             }
-                                            event.changes.forEach { it.consume() }
+                                            single.consume()
                                         }
                                     } else if (pan != Offset.Zero) {
                                         val dxN = pan.x / size.width.coerceAtLeast(1)
@@ -300,11 +351,15 @@ fun UniversalCropViewport(
                                             val nt = (f.top + dyN).coerceIn(0f, (1f - fh).coerceAtLeast(0f))
                                             curState.frame = ImageCropRect(nl, nt, nl + fw, nt + fh)
                                         } else if (abs(curState.imgScale - 1f) > 0.01f) {
-                                            val maxPan = max(0.5f, abs(curState.imgScale - 1f) * 0.5f + 0.5f)
+                                            val maxPan = if (curState.clampToUnitBounds && curState.imgScale >= 1f) {
+                                                max(0.5f, (curState.imgScale - 1f) * 0.5f)
+                                            } else {
+                                                max(0.5f, abs(curState.imgScale - 1f) * 0.5f + 0.5f)
+                                            }
                                             curState.panXNorm = (curState.panXNorm + dxN).coerceIn(-maxPan, maxPan)
                                             curState.panYNorm = (curState.panYNorm + dyN).coerceIn(-maxPan, maxPan)
                                         }
-                                        event.changes.forEach { it.consume() }
+                                        single.consume()
                                     }
                                 }
                             } while (event.changes.any { it.pressed })

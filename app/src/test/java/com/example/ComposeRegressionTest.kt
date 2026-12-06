@@ -527,7 +527,7 @@ class ComposeRegressionTest {
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.COLOR, vm.activeToolDrawer.value)
 
-        // Tapping empty open canvas background (clear of TopBar, BottomDock/Drawer, and centered layer) closes non-Corner-Pin open tab (Color -> NONE)
+        // Tapping empty open canvas background (clear of TopBar, BottomDock/Drawer, and centered layer) closes non-Corner-Pin open tab AND deselects object in one single tap
         val colorDrawerTopPx = with(composeRule.density) {
             composeRule.onNodeWithTag("tool_drawer_container").getBoundsInRoot().top.toPx()
         }
@@ -536,9 +536,11 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
-        assertEquals(textId, vm.document.value.selectedLayerId)
+        assertEquals(null, vm.document.value.selectedLayerId)
 
-        // Open Outline tab and tap empty canvas viewport -> closes Outline tab cleanly
+        // Re-select layer, open Outline tab, and tap empty canvas viewport -> closes Outline tab AND deselects cleanly
+        composeRule.runOnUiThread { vm.selectLayer(textId) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("bottom_tool_outline").performClick()
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.OUTLINE, vm.activeToolDrawer.value)
@@ -554,12 +556,6 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
-
-        // Tapping empty canvas when NO tab is open deselects layer & returns main options
-        composeRule.onNodeWithTag("editor_root_theme_background").performTouchInput {
-            click(Offset(width * 0.08f, height * 0.50f))
-        }
-        composeRule.waitForIdle()
         assertEquals(null, vm.document.value.selectedLayerId)
         composeRule.onNodeWithTag("bottom_tool_photo").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_text_plus").assertIsDisplayed()
@@ -1179,8 +1175,19 @@ class ComposeRegressionTest {
         val afterPinch = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
         assertTrue("Two-finger pinch must zoom scale up ($scaleBeforePinch -> ${afterPinch.scale})", afterPinch.scale > scaleBeforePinch)
         assertEquals("Two-finger pinch must NOT rotate layer", 0f, afterPinch.rotationDeg, 0.0001f)
-        assertEquals("Two-finger pinch must NOT pan X", xBeforePinch, afterPinch.offsetXNorm, 0.0001f)
-        assertEquals("Two-finger pinch must NOT pan Y", yBeforePinch, afterPinch.offsetYNorm, 0.0001f)
+        val scaleRatio = afterPinch.scale / scaleBeforePinch.coerceAtLeast(0.01f)
+        assertEquals(
+            "Anchored pinch around viewport center must scale X relative to focal center without drift",
+            xBeforePinch * scaleRatio,
+            afterPinch.offsetXNorm,
+            0.001f
+        )
+        assertEquals(
+            "Anchored pinch around viewport center must scale Y relative to focal center without drift",
+            yBeforePinch * scaleRatio,
+            afterPinch.offsetYNorm,
+            0.001f
+        )
     }
 
     @Test
@@ -3062,6 +3069,139 @@ class ComposeRegressionTest {
         assertNotEquals(beforePx, afterPx)
         testBmp.recycle()
         imgFile.delete()
+    }
+
+    @Test
+    fun tappingSecondObjectDirectlySwitchesSelectionEvenWithOpenDrawerAndEmptyTapDeselects() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val imgFile = java.io.File(ctx.cacheDir, "fix2_switch_photo.png")
+        val bmp = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.CYAN) }
+        java.io.FileOutputStream(imgFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val vm = StudioViewModel(ctx)
+        var idA = ""
+        var idB = ""
+        var idImg = ""
+        composeRule.runOnUiThread {
+            vm.createNewProject()
+            idA = vm.addTextLayer("OBJ A")!!
+            vm.transformLayerTransient(idA, -0.26f, -0.36f, 1f, 0f)
+            idB = vm.addTextLayer("OBJ B")!!
+            vm.transformLayerTransient(idB, 0.26f, -0.36f, 1f, 0f)
+            vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
+        }
+
+        composeRule.setContent {
+            PixelForgeTheme {
+                EditorScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onPickPhotosDirect = {},
+                    onOpenFontLibrary = {}
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val img = vm.document.value.layers.firstOrNull { it is ImageLayer } as? ImageLayer
+            img != null && vm.imageBitmaps.value.containsKey(img.uriString)
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            idImg = vm.document.value.layers.first { it is ImageLayer }.id
+            vm.transformLayerTransient(idImg, 0f, -0.36f, 0.28f, 0f)
+            vm.selectLayer(null)
+        }
+        composeRule.waitForIdle()
+
+        // Tap Object A -> enters selection mode on A
+        composeRule.onNodeWithTag("layer_hit_box_$idA", useUnmergedTree = true).performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+        assertEquals(idA, vm.document.value.selectedLayerId)
+
+        // Open compatible COLOR drawer while A is selected, then directly tap Object B -> switches directly to B
+        composeRule.runOnUiThread { vm.openToolDrawer(ToolDrawerTab.COLOR) }
+        composeRule.waitForIdle()
+        assertEquals(ToolDrawerTab.COLOR, vm.activeToolDrawer.value)
+
+        composeRule.onNodeWithTag("layer_hit_box_$idB", useUnmergedTree = true).performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+        assertEquals(idB, vm.document.value.selectedLayerId)
+
+        // Open FONT drawer (text-only), then directly tap Image layer -> auto-closes FONT and selects Image!
+        composeRule.runOnUiThread { vm.openToolDrawer(ToolDrawerTab.FONT) }
+        composeRule.waitForIdle()
+        assertEquals(ToolDrawerTab.FONT, vm.activeToolDrawer.value)
+
+        composeRule.onNodeWithTag("layer_hit_box_$idImg", useUnmergedTree = true).performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+        assertEquals(idImg, vm.document.value.selectedLayerId)
+        assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
+
+        // Directly tap Object A back -> immediately unselects Image and selects A!
+        composeRule.onNodeWithTag("layer_hit_box_$idA", useUnmergedTree = true).performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+        assertEquals(idA, vm.document.value.selectedLayerId)
+
+        // Tap empty canvas area -> immediately deselects everything in a single tap
+        composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
+            click(Offset(width * 0.12f, height * 0.88f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(null, vm.document.value.selectedLayerId)
+        imgFile.delete()
+    }
+
+    @Test
+    fun offCenterPinchZoomOnCanvasTracksFocalPointReliablyWithoutDrift() {
+        val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
+        var textId = ""
+        composeRule.runOnUiThread {
+            vm.createNewProject()
+            textId = vm.addTextLayer("FOCAL")!!
+            vm.selectLayer(textId)
+        }
+
+        composeRule.setContent {
+            PixelForgeTheme {
+                EditorScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onPickPhotosDirect = {},
+                    onOpenFontLibrary = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Pinch centered at off-center point on the right/bottom of viewport:
+        // Symmetric spread around that off-center midpoint should zoom > 1.2x AND shift center LEFT/UP away from focal point
+        // so the point under the fingers remains stationary!
+        composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
+            val focal = Offset(width * 0.68f, height * 0.62f)
+            val p1 = focal + Offset(-22f, 0f)
+            val p2 = focal + Offset(22f, 0f)
+            down(0, p1)
+            down(1, p2)
+            moveTo(0, focal + Offset(-66f, 0f))
+            moveTo(1, focal + Offset(66f, 0f))
+            move()
+            up(1)
+            up(0)
+        }
+        composeRule.waitForIdle()
+
+        val zoomed = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId)!!
+        assertTrue("Off-center symmetric pinch should zoom in smoothly (scale=${zoomed.scale})", zoomed.scale > 1.3f)
+        // Because focal point is at (+0.18, +0.12) relative to canvas center and object started at (0,0),
+        // focal-locked scaling shifts object center toward (-0.18*(s-1), -0.12*(s-1))!
+        assertTrue("Object center must pull away from right focal point to keep focal pixel fixed (x=${zoomed.offsetXNorm})", zoomed.offsetXNorm < -0.05f)
+        assertTrue("Object center must pull away from bottom focal point to keep focal pixel fixed (y=${zoomed.offsetYNorm})", zoomed.offsetYNorm < -0.03f)
     }
 }
 

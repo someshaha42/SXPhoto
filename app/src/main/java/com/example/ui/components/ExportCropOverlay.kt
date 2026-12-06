@@ -4,8 +4,9 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,10 +47,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -358,30 +362,110 @@ private fun ExportCropPreviewOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(previewBitmap) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 12f)
-                        scale = nextScale
-                        if (nextScale <= 1.02f) {
-                            scale = 1f
-                            offsetX = 0f
-                            offsetY = 0f
-                        } else {
-                            val maxPanX = (size.width * (nextScale - 1f)) * 0.55f
-                            val maxPanY = (size.height * (nextScale - 1f)) * 0.55f
-                            offsetX = (offsetX + pan.x).coerceIn(-maxPanX, maxPanX)
-                            offsetY = (offsetY + pan.y).coerceIn(-maxPanY, maxPanY)
-                        }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var activeSingleId = down.id
+                        var wasMultiTouch = false
+                        var prevPinchIds = emptySet<PointerId>()
+                        var prevPinchCentroid: Offset? = null
+                        var prevPinchSpan: Float? = null
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedChanges = event.changes.filter { it.pressed }
+                            val pressedCount = pressedChanges.size
+                            if (pressedCount >= 2) {
+                                wasMultiTouch = true
+                                val curIds = pressedChanges.mapTo(HashSet()) { it.id }
+                                var sumX = 0f
+                                var sumY = 0f
+                                for (ch in pressedChanges) {
+                                    sumX += ch.position.x
+                                    sumY += ch.position.y
+                                }
+                                val curCentroid = Offset(sumX / pressedCount, sumY / pressedCount)
+                                val curSpan = if (pressedCount == 2) {
+                                    (pressedChanges[0].position - pressedChanges[1].position).getDistance()
+                                } else {
+                                    var rSum = 0f
+                                    for (ch in pressedChanges) {
+                                        rSum += (ch.position - curCentroid).getDistance()
+                                    }
+                                    rSum / pressedCount
+                                }
+                                val oldCentroid = prevPinchCentroid
+                                val oldSpan = prevPinchSpan
+                                if (prevPinchIds != curIds || oldCentroid == null || oldSpan == null || oldSpan < 10f || curSpan < 10f) {
+                                    prevPinchIds = curIds
+                                    prevPinchCentroid = curCentroid
+                                    prevPinchSpan = curSpan
+                                } else {
+                                    val zoom = (curSpan / oldSpan).coerceIn(0.6f, 1.65f)
+                                    val pan = curCentroid - oldCentroid
+                                    val oldScale = scale.coerceAtLeast(1f)
+                                    val nextScale = (oldScale * zoom).coerceIn(1f, 12f)
+                                    if (nextScale <= 1.02f && zoom < 1f) {
+                                        scale = 1f
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        val actualRatio = nextScale / oldScale
+                                        val focalRelX = oldCentroid.x - size.width * 0.5f
+                                        val focalRelY = oldCentroid.y - size.height * 0.5f
+                                        val rawOffX = (offsetX - focalRelX) * actualRatio + focalRelX + pan.x
+                                        val rawOffY = (offsetY - focalRelY) * actualRatio + focalRelY + pan.y
+                                        val maxPanX = (size.width * (nextScale - 1f)) * 0.55f
+                                        val maxPanY = (size.height * (nextScale - 1f)) * 0.55f
+                                        scale = nextScale
+                                        offsetX = rawOffX.coerceIn(-maxPanX, maxPanX)
+                                        offsetY = rawOffY.coerceIn(-maxPanY, maxPanY)
+                                    }
+                                    prevPinchCentroid = curCentroid
+                                    prevPinchSpan = curSpan
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (pressedCount == 1) {
+                                prevPinchIds = emptySet()
+                                prevPinchCentroid = null
+                                prevPinchSpan = null
+                                val single = pressedChanges.first()
+                                if (wasMultiTouch) {
+                                    wasMultiTouch = false
+                                    activeSingleId = single.id
+                                    continue
+                                }
+                                if (single.id != activeSingleId) {
+                                    activeSingleId = single.id
+                                    continue
+                                }
+                                val pan = single.position - single.previousPosition
+                                if (scale > 1.02f && pan != Offset.Zero) {
+                                    val maxPanX = (size.width * (scale - 1f)) * 0.55f
+                                    val maxPanY = (size.height * (scale - 1f)) * 0.55f
+                                    offsetX = (offsetX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-maxPanY, maxPanY)
+                                    single.consume()
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
                 .pointerInput(previewBitmap) {
                     detectTapGestures(
-                        onDoubleTap = {
+                        onDoubleTap = { tapPos ->
                             if (scale > 1.25f) {
                                 scale = 1f
                                 offsetX = 0f
                                 offsetY = 0f
                             } else {
-                                scale = 2.5f
+                                val nextScale = 2.5f
+                                val actualRatio = nextScale / scale.coerceAtLeast(1f)
+                                val focalRelX = tapPos.x - size.width * 0.5f
+                                val focalRelY = tapPos.y - size.height * 0.5f
+                                val maxPanX = (size.width * (nextScale - 1f)) * 0.55f
+                                val maxPanY = (size.height * (nextScale - 1f)) * 0.55f
+                                scale = nextScale
+                                offsetX = ((offsetX - focalRelX) * actualRatio + focalRelX).coerceIn(-maxPanX, maxPanX)
+                                offsetY = ((offsetY - focalRelY) * actualRatio + focalRelY).coerceIn(-maxPanY, maxPanY)
                             }
                         }
                     )

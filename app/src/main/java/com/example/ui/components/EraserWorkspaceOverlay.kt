@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -204,6 +205,7 @@ fun EraserWorkspaceOverlay(
                         isAdjustingSlider = false
                         var hadMultiTouch = false
                         var strokeStarted = false
+                        var prevPinchIds = emptySet<PointerId>()
                         var prevTwoCentroid: Offset? = null
                         var prevTwoSpan: Float? = null
 
@@ -232,27 +234,45 @@ fun EraserWorkspaceOverlay(
                                             strokeStarted = false
                                         }
                                     }
-                                    val p1 = pressed[0].position
-                                    val p2 = pressed[1].position
-                                    val centroid = (p1 + p2) * 0.5f
-                                    val span = (p1 - p2).getDistance()
+                                    val curIds = pressed.mapTo(HashSet()) { it.id }
+                                    var sumX = 0f
+                                    var sumY = 0f
+                                    for (ch in pressed) {
+                                        sumX += ch.position.x
+                                        sumY += ch.position.y
+                                    }
+                                    val centroid = Offset(sumX / pressed.size, sumY / pressed.size)
+                                    val span = if (pressed.size == 2) {
+                                        (pressed[0].position - pressed[1].position).getDistance()
+                                    } else {
+                                        var rSum = 0f
+                                        for (ch in pressed) {
+                                            rSum += (ch.position - centroid).getDistance()
+                                        }
+                                        rSum / pressed.size
+                                    }
                                     val oldC = prevTwoCentroid
                                     val oldS = prevTwoSpan
-                                    if (oldC != null && oldS != null) {
+                                    if (prevPinchIds != curIds || oldC == null || oldS == null || oldS < 10f || span < 10f) {
+                                        prevPinchIds = curIds
+                                        prevTwoCentroid = centroid
+                                        prevTwoSpan = span
+                                    } else {
                                         val panDelta = centroid - oldC
-                                        val zoomDelta = if (oldS > 8f && span > 8f) span / oldS else 1f
+                                        val zoomDelta = (span / oldS).coerceIn(0.6f, 1.65f)
                                         val oldZoom = viewZoom
                                         val newZoom = (oldZoom * zoomDelta).coerceIn(0.25f, 12f)
                                         val actualScale = if (oldZoom > 0f) newZoom / oldZoom else 1f
                                         val canvasCenter = Offset(canvasW * 0.5f, canvasH * 0.5f)
-                                        val focalRel = centroid - canvasCenter
+                                        val focalRel = oldC - canvasCenter
                                         viewPan = (viewPan - focalRel) * actualScale + focalRel + panDelta
                                         viewZoom = newZoom
+                                        prevTwoCentroid = centroid
+                                        prevTwoSpan = span
                                     }
-                                    prevTwoCentroid = centroid
-                                    prevTwoSpan = span
                                     pressed.forEach { it.consume() }
                                 } else {
+                                    prevPinchIds = emptySet()
                                     prevTwoCentroid = null
                                     prevTwoSpan = null
                                     if (!hadMultiTouch) {

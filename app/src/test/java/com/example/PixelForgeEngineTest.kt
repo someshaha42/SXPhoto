@@ -2268,25 +2268,24 @@ class PixelForgeEngineTest {
     }
 
     @Test
-    fun singleEmptyTapExitsLayerModeWhilePreservingSelectedObjectAndSecondTapDeselects() {
+    fun singleEmptyTapImmediatelyExitsLayerModeAndDeselectsEverything() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         vm.createNewProject()
         val firstId = vm.addTextLayer("Layer 1")!!
         val secondId = vm.addTextLayer("Layer 2")!!
         vm.setShowLayersDrawer(true)
         vm.selectLayer(firstId)
+        vm.openToolDrawer(ToolDrawerTab.COLOR)
         assertTrue(vm.showLayersDrawer.value)
         assertEquals(firstId, vm.document.value.selectedLayerId)
+        assertEquals(ToolDrawerTab.COLOR, vm.activeToolDrawer.value)
 
-        // First empty-area tap exits Layer Mode AND keeps selected object selected
+        // Single empty-area tap immediately exits Layer Mode, closes tool drawer, and deselects everything
         vm.onEmptyCanvasAreaTapped()
         assertFalse(vm.showLayersDrawer.value)
-        assertEquals(firstId, vm.document.value.selectedLayerId)
-        assertNotEquals(secondId, vm.document.value.selectedLayerId)
-
-        // Second empty-area tap deselects normally
-        vm.onEmptyCanvasAreaTapped()
+        assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
         assertEquals(null, vm.document.value.selectedLayerId)
+        assertNotEquals(secondId, vm.document.value.selectedLayerId)
     }
 
     @Test
@@ -2850,6 +2849,137 @@ class PixelForgeEngineTest {
         val waistTopY = (0 until gBmp.height / 2).firstOrNull { Color.alpha(gBmp.getPixel(waistMidCol, it)) > 80 } ?: -1
         assertTrue("Grouped circles should contour top around circles ($leftTopY vs waist $waistTopY)", leftTopY in 0 until waistTopY)
         gBmp.recycle()
+    }
+
+    @Test
+    fun anchoredPinchZoomKeepsFocalPointPinnedAndClampsWithoutDrift() {
+        val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
+        vm.createNewProject()
+        val layerId = vm.addTextLayer("ANCHOR ZOOM")!!
+        vm.selectLayer(null)
+
+        // Focal point off-center at (+0.18, -0.12) while object starts at (0, 0), scale 1f
+        val focalX = 0.18f
+        val focalY = -0.12f
+        val beforeLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, layerId)!!
+        val relBeforeX = (focalX - beforeLayer.offsetXNorm) / beforeLayer.scale
+        val relBeforeY = (focalY - beforeLayer.offsetYNorm) / beforeLayer.scale
+
+        // Zoom in 1.5x at off-center focal point without panning
+        vm.transformLayerPinchZoomAnchoredTransient(
+            layerId = layerId,
+            scaleFactor = 1.5f,
+            focalRelCanvasXNorm = focalX,
+            focalRelCanvasYNorm = focalY,
+            panDxNorm = 0f,
+            panDyNorm = 0f
+        )
+        val afterStep1 = StudioViewModel.findLayerRecursive(vm.document.value.layers, layerId)!!
+        assertEquals(1.5f, afterStep1.scale, 0.001f)
+        val relAfter1X = (focalX - afterStep1.offsetXNorm) / afterStep1.scale
+        val relAfter1Y = (focalY - afterStep1.offsetYNorm) / afterStep1.scale
+        assertEquals("Focal X normalized local coord must stay invariant during zoom", relBeforeX, relAfter1X, 0.001f)
+        assertEquals("Focal Y normalized local coord must stay invariant during zoom", relBeforeY, relAfter1Y, 0.001f)
+
+        // Zoom in further past min/max clamp (200x) and verify no jump/drift on max clamp
+        vm.transformLayerTransient(layerId, 0f, 0f, 200f, 0f)
+        val beforeMax = StudioViewModel.findLayerRecursive(vm.document.value.layers, layerId)!!
+        vm.transformLayerPinchZoomAnchoredTransient(
+            layerId = layerId,
+            scaleFactor = 1.4f,
+            focalRelCanvasXNorm = 0.35f,
+            focalRelCanvasYNorm = 0.35f,
+            panDxNorm = 0f,
+            panDyNorm = 0f
+        )
+        val afterMax = StudioViewModel.findLayerRecursive(vm.document.value.layers, layerId)!!
+        assertEquals(beforeMax.scale, afterMax.scale, 0.0001f)
+        assertEquals("Clamped zoom must NOT drift X position", beforeMax.offsetXNorm, afterMax.offsetXNorm, 0.0001f)
+        assertEquals("Clamped zoom must NOT drift Y position", beforeMax.offsetYNorm, afterMax.offsetYNorm, 0.0001f)
+
+        // Verify Fill Media focal-anchored zoom also keeps focal texture point invariant
+        vm.selectLayer(layerId)
+        vm.updateSelectedLayerFillStyleTransient { f ->
+            f.copy(
+                fillMediaUri = "file:///tmp/dummy.png",
+                fillMediaEnabled = true,
+                fillMediaScale = 1f,
+                fillMediaOffsetX = 0f,
+                fillMediaOffsetY = 0f
+            )
+        }
+        vm.transformSelectedLayerFillMediaTransient(
+            dxRatio = 0f,
+            dyRatio = 0f,
+            scaleFactor = 2f,
+            rotDeltaDeg = 0f,
+            focalRelLayerXRatio = 0.25f,
+            focalRelLayerYRatio = -0.15f
+        )
+        val fillAfter = StudioViewModel.findLayerRecursive(vm.document.value.layers, layerId)!!.fillStyle
+        assertEquals(2f, fillAfter.fillMediaScale, 0.001f)
+        // offset_new = (0 - 0.25) * 2 + 0.25 = -0.25; so (0.25 - offset_new) / 2 = 0.25 == invariant!
+        assertEquals(-0.25f, fillAfter.fillMediaOffsetX, 0.001f)
+        assertEquals(0.15f, fillAfter.fillMediaOffsetY, 0.001f)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun flatSkyBlueSelectionOutlineHasWiderGapAndZeroOuterGlow() {
+        val skyBlueArgb = 0xFF54C5F8.toInt()
+        val expectedR = Color.red(skyBlueArgb)
+        val expectedG = Color.green(skyBlueArgb)
+        val expectedB = Color.blue(skyBlueArgb)
+
+        val contour = buildShapeAwareSelectionOutlineBitmap(
+            visWpx = 160f,
+            visHpx = 160f,
+            sx = 1f,
+            sy = 1f,
+            densityPx = 2f,
+            frameColorArgb = skyBlueArgb
+        ) { canvas, w, h ->
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+            }
+            canvas.drawCircle(w * 0.5f, h * 0.5f, minOf(w, h) * 0.35f, p)
+        }!!
+
+        val bmp = contour.bitmap
+        val midY = bmp.height / 2
+        val coreLeftX = ((bmp.width - 160) / 2 + 80 - (160f * 0.35f)).toInt()
+
+        // Near core boundary (within 4px outside edge) must remain clear because gap is ~9.5dp (~19px at 2x density)
+        for (dx in 2..12) {
+            assertEquals("Gap pixel at -$dx from silhouette must remain transparent", 0, Color.alpha(bmp.getPixel(coreLeftX - dx, midY)))
+        }
+
+        // Pixels inside the stroke ring must match exact flat sky blue RGB (no white brightening, no outer glow)
+        var ringPixels = 0
+        for (dx in 17..26) {
+            val px = bmp.getPixel(coreLeftX - dx, midY)
+            val a = Color.alpha(px)
+            if (a == 255) {
+                ringPixels++
+                assertEquals(expectedR, Color.red(px))
+                assertEquals(expectedG, Color.green(px))
+                assertEquals(expectedB, Color.blue(px))
+            } else if (a > 200) {
+                ringPixels++
+                assertTrue(kotlin.math.abs(Color.red(px) - expectedR) <= 2)
+                assertTrue(kotlin.math.abs(Color.green(px) - expectedG) <= 2)
+                assertTrue(kotlin.math.abs(Color.blue(px) - expectedB) <= 2)
+            }
+        }
+        assertTrue("Expected crisp stroke ring pixels around 19..24px gap ($ringPixels)", ringPixels >= 3)
+
+        // Pixels outside stroke + AA (~27px+ from silhouette) must be strictly transparent (zero outer glow!)
+        for (dx in 27..35) {
+            if (coreLeftX - dx >= 0) {
+                assertEquals("Outer glow must be completely removed at -$dx", 0, Color.alpha(bmp.getPixel(coreLeftX - dx, midY)))
+            }
+        }
+        bmp.recycle()
     }
 }
 

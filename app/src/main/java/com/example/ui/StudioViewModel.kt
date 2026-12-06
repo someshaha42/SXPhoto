@@ -619,14 +619,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun onEmptyCanvasAreaTapped() {
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
-        if (_showLayersDrawer.value) {
-            _showLayersDrawer.value = false
-            return
-        }
-        if (_isInlineTextEditing.value) {
-            confirmTextBox()
-            return
-        }
         val currentTab = _activeToolDrawer.value
         if (currentTab == ToolDrawerTab.DRAW) {
             if (_drawState.value.activePopup != DrawPopupPanel.NONE) {
@@ -634,19 +626,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        if (currentTab != ToolDrawerTab.NONE) {
-            if (currentTab == ToolDrawerTab.TEXT &&
-                _document.value.selectedLayerId == null &&
-                _draftText.value.isNotBlank()
-            ) {
-                confirmTextBox()
-            } else {
-                closeToolDrawer()
-            }
+        if (_isInlineTextEditing.value) {
+            confirmTextBox()
+            _isMultiSelectMode.value = false
+            selectLayer(null)
             return
+        }
+        _showLayersDrawer.value = false
+        if (currentTab == ToolDrawerTab.TEXT &&
+            _document.value.selectedLayerId == null &&
+            _draftText.value.isNotBlank()
+        ) {
+            confirmTextBox()
+            _isMultiSelectMode.value = false
+            selectLayer(null)
+            return
+        }
+        if (currentTab != ToolDrawerTab.NONE) {
+            closeToolDrawer()
         }
         endTransformTransaction()
         _isEditingFillMedia.value = false
+        _isMultiSelectMode.value = false
         _draftText.value = ""
         lastAppliedCaseMode = null
         selectLayer(null)
@@ -1211,8 +1212,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             selectionOrder = listOf(layerId)
         )
         val layer = findLayerRecursive(_document.value.layers, layerId)
-        if (!isTextToolCompatible(layer) && _activeToolDrawer.value == ToolDrawerTab.FORMAT) {
-            _activeToolDrawer.value = ToolDrawerTab.NONE
+        val currentTab = _activeToolDrawer.value
+        val tabIncompatible = when (currentTab) {
+            ToolDrawerTab.TEXT,
+            ToolDrawerTab.FONT,
+            ToolDrawerTab.FORMAT,
+            ToolDrawerTab.SPACING,
+            ToolDrawerTab.LINE_SPACING -> !isTextToolCompatible(layer)
+            ToolDrawerTab.ADJUST,
+            ToolDrawerTab.REMOVE -> !isPhotoToolCompatible(layer)
+            ToolDrawerTab.CROP,
+            ToolDrawerTab.ERASER,
+            ToolDrawerTab.DRAW -> true
+            else -> false
+        }
+        if (tabIncompatible) {
+            closeToolDrawer()
         }
         representativeTextLayer(layer)?.let { repText ->
             fontRepository.selectFont(repText.fontId)
@@ -1221,24 +1236,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onCanvasLayerTapped(layerId: String) {
-        val currentTab = _activeToolDrawer.value
         val targetLayer = findLayerRecursive(_document.value.layers, layerId)
         if (targetLayer == null || isLayerOrAncestorLocked(_document.value.layers, layerId)) {
             onEmptyCanvasAreaTapped()
             return
         }
-        if (!_isMultiSelectMode.value) {
-            val incompatibleWithOpenTab = when (currentTab) {
-                ToolDrawerTab.TEXT, ToolDrawerTab.FONT -> !isTextToolCompatible(targetLayer)
-                ToolDrawerTab.ADJUST -> !isPhotoToolCompatible(targetLayer)
-                else -> false
-            }
-            if (incompatibleWithOpenTab) {
-                return
-            }
-        }
-        if (_isInlineTextEditing.value && _document.value.selectedLayerId != layerId) {
+        val previousSelectedId = _document.value.selectedLayerId
+        _showLayersDrawer.value = false
+        _showProjectsDrawer.value = false
+        if (_isInlineTextEditing.value && previousSelectedId != layerId) {
             _isInlineTextEditing.value = false
+        }
+        if (previousSelectedId != layerId) {
+            _isEditingFillMedia.value = false
+            _activeOutlineDetailMode.value = null
+            if (_isMultiSelectMode.value) {
+                _isMultiSelectMode.value = false
+            }
         }
         selectLayer(layerId)
     }
@@ -2031,6 +2045,132 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun findAncestorGroupChain(
+        layers: List<EditorLayer>,
+        targetId: String,
+        chain: MutableList<GroupLayer> = mutableListOf()
+    ): List<GroupLayer>? {
+        for (layer in layers) {
+            if (layer.id == targetId) return chain
+            if (layer is GroupLayer) {
+                chain.add(layer)
+                val found = findAncestorGroupChain(layer.children, targetId, chain)
+                if (found != null) return found
+                chain.removeAt(chain.lastIndex)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Anchor-based pinch zoom with stable focal-point tracking:
+     * Keeps the layer point under [focalRelCanvasXNorm]/[focalRelCanvasYNorm] (relative to canvas center)
+     * locked to the fingers' focal point while smoothly applying [scaleFactor] and [panDxNorm]/[panDyNorm],
+     * including inside nested expanded groups and across rotated/stretched layers.
+     */
+    fun transformLayerPinchZoomAnchoredTransient(
+        layerId: String,
+        scaleFactor: Float,
+        focalRelCanvasXNorm: Float,
+        focalRelCanvasYNorm: Float,
+        panDxNorm: Float = 0f,
+        panDyNorm: Float = 0f
+    ) {
+        val locks = _transformLocks.value
+        val effScaleFactor = if (locks.zoomLocked || !scaleFactor.isFinite() || scaleFactor <= 0f) 1f else scaleFactor
+        val allowPositionShift = !locks.positionLocked
+        val safePanDx = if (allowPositionShift && panDxNorm.isFinite()) panDxNorm else 0f
+        val safePanDy = if (allowPositionShift && panDyNorm.isFinite()) panDyNorm else 0f
+        if (effScaleFactor == 1f && safePanDx == 0f && safePanDy == 0f) return
+
+        val targetLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        if (targetLayer.locked) return
+
+        val (vpW, vpH) = _canvasViewportSizePx.value
+        val safeW = vpW.coerceAtLeast(1f)
+        val safeH = vpH.coerceAtLeast(1f)
+
+        // Map canvas-center-relative focal point and pan delta into the target layer's parent coordinate frame
+        var focalPxX = focalRelCanvasXNorm * safeW
+        var focalPxY = focalRelCanvasYNorm * safeH
+        var panPxX = safePanDx * safeW
+        var panPxY = safePanDy * safeH
+
+        val ancestors = findAncestorGroupChain(_document.value.layers, layerId).orEmpty()
+        for (parent in ancestors) {
+            focalPxX -= parent.offsetXNorm * safeW
+            focalPxY -= parent.offsetYNorm * safeH
+
+            val rad = Math.toRadians((-parent.rotationDeg).toDouble())
+            val cosR = cos(rad).toFloat()
+            val sinR = sin(rad).toFloat()
+            val psx = (parent.scale * parent.stretchX).let { if (abs(it) < 1e-4f) 1e-4f else it }
+            val psy = (parent.scale * parent.stretchY).let { if (abs(it) < 1e-4f) 1e-4f else it }
+
+            val rfx = (focalPxX * cosR - focalPxY * sinR) / psx
+            val rfy = (focalPxX * sinR + focalPxY * cosR) / psy
+            focalPxX = if (parent.flipHorizontal) -rfx else rfx
+            focalPxY = if (parent.flipVertical) -rfy else rfy
+
+            val rpx = (panPxX * cosR - panPxY * sinR) / psx
+            val rpy = (panPxX * sinR + panPxY * cosR) / psy
+            panPxX = if (parent.flipHorizontal) -rpx else rpx
+            panPxY = if (parent.flipVertical) -rpy else rpy
+        }
+
+        val localFocalXNorm = if (focalPxX.isFinite()) focalPxX / safeW else 0f
+        val localFocalYNorm = if (focalPxY.isFinite()) focalPxY / safeH else 0f
+        val localPanDxNorm = if (panPxX.isFinite()) panPxX / safeW else 0f
+        val localPanDyNorm = if (panPxY.isFinite()) panPxY / safeH else 0f
+
+        val isTopLevel = ancestors.isEmpty()
+        beginTransformTransaction()
+
+        var updatedLayerOffsetX = targetLayer.offsetXNorm
+        var updatedLayerOffsetY = targetLayer.offsetYNorm
+        val currentRot = targetLayer.rotationDeg
+
+        _document.value = _document.value.copy(
+            layers = mapLayerRecursive(_document.value.layers, layerId) { layer ->
+                if (layer.locked) {
+                    layer
+                } else {
+                    val prevScale = layer.scale.coerceIn(0.002f, 200f)
+                    val nextScale = (prevScale * effScaleFactor).coerceIn(0.002f, 200f)
+                    val actualRatio = (nextScale / prevScale).coerceIn(0.01f, 100f)
+                    val nextX = if (allowPositionShift) {
+                        (layer.offsetXNorm - localFocalXNorm) * actualRatio + localFocalXNorm + localPanDxNorm
+                    } else {
+                        layer.offsetXNorm
+                    }
+                    val nextY = if (allowPositionShift) {
+                        (layer.offsetYNorm - localFocalYNorm) * actualRatio + localFocalYNorm + localPanDyNorm
+                    } else {
+                        layer.offsetYNorm
+                    }
+                    val rawTransformed = layer.withBaseTransform(
+                        offsetXNorm = nextX,
+                        offsetYNorm = nextY,
+                        scale = nextScale
+                    ).withEffectToggles(fitSnapshot = null)
+                    val transformed = if (isTopLevel) clampLayerOffsetToCanvas(rawTransformed) else rawTransformed
+                    updatedLayerOffsetX = transformed.offsetXNorm
+                    updatedLayerOffsetY = transformed.offsetYNorm
+                    transformed
+                }
+            }
+        )
+
+        _snapGuides.value = CanvasSnapGuidesState(
+            isTransforming = allowPositionShift && (localPanDxNorm != 0f || localPanDyNorm != 0f),
+            verticalCenterSnapped = false,
+            horizontalCenterSnapped = false,
+            rotationSnappedDeg = null,
+            snappedLayerOffsetXNorm = updatedLayerOffsetX,
+            snappedLayerOffsetYNorm = updatedLayerOffsetY
+        )
+    }
+
     private fun normalizeAngle180(deg: Float): Float {
         var a = deg % 360f
         if (a >= 180f) a -= 360f
@@ -2578,13 +2718,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         dxRatio: Float,
         dyRatio: Float,
         scaleFactor: Float,
-        rotDeltaDeg: Float
+        rotDeltaDeg: Float,
+        focalRelLayerXRatio: Float = 0f,
+        focalRelLayerYRatio: Float = 0f
     ) {
         val selId = _document.value.selectedLayerId ?: return
         val locks = _transformLocks.value
         val effDx = if (locks.positionLocked) 0f else dxRatio
         val effDy = if (locks.positionLocked) 0f else dyRatio
-        val effScale = if (locks.zoomLocked) 1f else scaleFactor
+        val effScale = if (locks.zoomLocked || !scaleFactor.isFinite() || scaleFactor <= 0f) 1f else scaleFactor
         val effRot = if (locks.rotationLocked) 0f else rotDeltaDeg
         beginTransformTransaction()
         _document.value = _document.value.copy(
@@ -2592,14 +2734,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 mapLeafLayersWithinTarget(target) { layer ->
                     val f = layer.fillStyle
                     if (!f.hasActiveTexture()) layer
-                    else layer.withFilterStyle(
-                        fillStyle = f.copy(
-                            fillMediaOffsetX = (f.fillMediaOffsetX + effDx).coerceIn(-1.5f, 1.5f),
-                            fillMediaOffsetY = (f.fillMediaOffsetY + effDy).coerceIn(-1.5f, 1.5f),
-                            fillMediaScale = (f.fillMediaScale * effScale).coerceIn(0.2f, 8f),
-                            fillMediaRotationDeg = (f.fillMediaRotationDeg + effRot) % 360f
+                    else {
+                        val prevScale = f.fillMediaScale.coerceIn(0.2f, 8f)
+                        val nextScale = (prevScale * effScale).coerceIn(0.2f, 8f)
+                        val actualRatio = nextScale / prevScale
+                        val nextOffX = if (!locks.positionLocked) {
+                            (f.fillMediaOffsetX - focalRelLayerXRatio) * actualRatio + focalRelLayerXRatio + effDx
+                        } else f.fillMediaOffsetX
+                        val nextOffY = if (!locks.positionLocked) {
+                            (f.fillMediaOffsetY - focalRelLayerYRatio) * actualRatio + focalRelLayerYRatio + effDy
+                        } else f.fillMediaOffsetY
+                        layer.withFilterStyle(
+                            fillStyle = f.copy(
+                                fillMediaOffsetX = nextOffX.coerceIn(-1.5f, 1.5f),
+                                fillMediaOffsetY = nextOffY.coerceIn(-1.5f, 1.5f),
+                                fillMediaScale = nextScale,
+                                fillMediaRotationDeg = (f.fillMediaRotationDeg + effRot) % 360f
+                            )
                         )
-                    )
+                    }
                 }
             }
         )

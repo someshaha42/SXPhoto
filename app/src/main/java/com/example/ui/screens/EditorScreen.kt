@@ -714,6 +714,16 @@ fun EditorScreen(
                                 onTransformLayer = { id, dx, dy, sc, rot, sx, sy ->
                                     viewModel.transformLayerTransient(id, dx, dy, sc, rot, sx, sy)
                                 },
+                                onPinchZoomAnchored = { id, sc, fxNorm, fyNorm, panDx, panDy ->
+                                    viewModel.transformLayerPinchZoomAnchoredTransient(
+                                        layerId = id,
+                                        scaleFactor = sc,
+                                        focalRelCanvasXNorm = fxNorm,
+                                        focalRelCanvasYNorm = fyNorm,
+                                        panDxNorm = panDx,
+                                        panDyNorm = panDy
+                                    )
+                                },
                                 onAnchoredStretch = { id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy ->
                                     viewModel.transformLayerAnchoredStretch(id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy)
                                 },
@@ -723,8 +733,8 @@ fun EditorScreen(
                                 onTextLetterSpacingDrag = { id, deltaEm ->
                                     viewModel.updateTextLetterSpacingTransient(id, deltaEm)
                                 },
-                                onTransformFillMedia = { dx, dy, sc, rot ->
-                                    viewModel.transformSelectedLayerFillMediaTransient(dx, dy, sc, rot)
+                                onTransformFillMedia = { dx, dy, sc, rot, fxRatio, fyRatio ->
+                                    viewModel.transformSelectedLayerFillMediaTransient(dx, dy, sc, rot, fxRatio, fyRatio)
                                 },
                                 onBeginTransformTransaction = { viewModel.beginTransformTransaction() },
                                 onEndTransformTransaction = { viewModel.endTransformTransaction() },

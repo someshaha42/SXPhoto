@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -167,6 +168,16 @@ fun EditorCanvasViewport(
         stretchX: Float,
         stretchY: Float
     ) -> Unit,
+    onPinchZoomAnchored: (
+        layerId: String,
+        scaleFactor: Float,
+        focalRelCanvasXNorm: Float,
+        focalRelCanvasYNorm: Float,
+        panDxNorm: Float,
+        panDyNorm: Float
+    ) -> Unit = { id, sc, _, _, dx, dy ->
+        onTransformLayer(id, dx, dy, sc, 0f, 1f, 1f)
+    },
     onAnchoredStretch: (
         layerId: String,
         signX: Float,
@@ -189,7 +200,14 @@ fun EditorCanvasViewport(
         canvasHpx: Float
     ) -> Unit = { _, _, _, _, _, _ -> },
     onTextLetterSpacingDrag: (layerId: String, deltaEm: Float) -> Unit = { _, _ -> },
-    onTransformFillMedia: (dxRatio: Float, dyRatio: Float, scaleFactor: Float, rotDeltaDeg: Float) -> Unit = { _, _, _, _ -> },
+    onTransformFillMedia: (
+        dxRatio: Float,
+        dyRatio: Float,
+        scaleFactor: Float,
+        rotDeltaDeg: Float,
+        focalRelLayerXRatio: Float,
+        focalRelLayerYRatio: Float
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onBeginTransformTransaction: () -> Unit = {},
     onEndTransformTransaction: () -> Unit = {},
     onUpdateCropTransient: ((ImageCropRect) -> ImageCropRect) -> Unit = {},
@@ -273,7 +291,7 @@ fun EditorCanvasViewport(
                 } else if (!isEyedropperActive && !isDrawMode) {
                     val allowViewportTransform = !isCropMode
                     Modifier
-                        // Viewport-wide 2-finger pinch-zoom for the touched (selected or unselected) or currently selected object (canvas itself stays locked at 1x)
+                        // Viewport-wide 2-finger anchor-based pinch-zoom for touched (selected or unselected) or currently selected object (canvas itself stays locked at 1x)
                         .pointerInput(isZoomMode, isEyedropperActive, isCropMode) {
                             if (!allowViewportTransform) return@pointerInput
                             awaitEachGesture {
@@ -281,58 +299,116 @@ fun EditorCanvasViewport(
                                 directTouchState.suppressTapUntilAllUp = false
                                 var twoFingerLayerActive = false
                                 var hadTwoFingerZoomThisGesture = false
+                                var latchedPinchTargetId: String? = null
+                                var prevPinchIds = emptySet<PointerId>()
+                                var prevPinchCentroid: Offset? = null
+                                var prevPinchSpan: Float? = null
                                 try {
                                     do {
                                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                                        val pressedCount = event.changes.count { it.pressed }
-                                        val targetId = directTouchState.activeLayerId ?: liveSelectedId
-                                        val targetLayer = targetId?.let { StudioViewModel.findLayerRecursive(liveLayers, it) }
-                                        if (pressedCount >= 2 && targetId != null && targetLayer != null && !targetLayer.locked) {
+                                        val pressedChanges = event.changes.filter { it.pressed }
+                                        val pressedCount = pressedChanges.size
+                                        val resolvedTargetId = latchedPinchTargetId
+                                            ?: directTouchState.activeLayerId
+                                            ?: liveSelectedId
+                                        val targetLayer = resolvedTargetId?.let { StudioViewModel.findLayerRecursive(liveLayers, it) }
+                                        if (pressedCount >= 2 && resolvedTargetId != null && targetLayer != null && !targetLayer.locked) {
                                             directTouchState.suppressTapUntilAllUp = true
                                             hadTwoFingerZoomThisGesture = true
+                                            if (latchedPinchTargetId == null) {
+                                                latchedPinchTargetId = resolvedTargetId
+                                            }
                                             if (!twoFingerLayerActive) {
                                                 twoFingerLayerActive = true
                                                 onBeginTransformTransaction()
                                             }
-                                            val zoom = event.calculateZoom()
-                                            val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
-                                            val safeW = canvasBoxWpx.coerceAtLeast(1f)
-                                            val safeH = canvasBoxHpx.coerceAtLeast(1f)
-                                            val locks = liveLocks
-                                            if (liveEditingFillMedia && targetId == liveSelectedId && hasActiveTextureRecursive(targetLayer)) {
-                                                val pan = event.calculatePan()
-                                                val rot = event.calculateRotation()
-                                                if (zoom != 1f || rot != 0f || pan != Offset.Zero) {
-                                                    val span = min(safeW, safeH).coerceAtLeast(48f) * targetLayer.scale.coerceAtLeast(0.2f)
-                                                    onTransformFillMedia(
-                                                        (pan.x / safeCanvasZ) / span,
-                                                        (pan.y / safeCanvasZ) / span,
+                                            val curIds = pressedChanges.mapTo(HashSet()) { it.id }
+                                            var sumX = 0f
+                                            var sumY = 0f
+                                            for (ch in pressedChanges) {
+                                                sumX += ch.position.x
+                                                sumY += ch.position.y
+                                            }
+                                            val curCentroid = Offset(sumX / pressedCount, sumY / pressedCount)
+                                            val curSpan = if (pressedCount == 2) {
+                                                (pressedChanges[0].position - pressedChanges[1].position).getDistance()
+                                            } else {
+                                                var rSum = 0f
+                                                for (ch in pressedChanges) {
+                                                    rSum += (ch.position - curCentroid).getDistance()
+                                                }
+                                                rSum / pressedCount
+                                            }
+
+                                            val oldCentroid = prevPinchCentroid
+                                            val oldSpan = prevPinchSpan
+                                            if (prevPinchIds != curIds || oldCentroid == null || oldSpan == null || oldSpan < 10f || curSpan < 10f) {
+                                                prevPinchIds = curIds
+                                                prevPinchCentroid = curCentroid
+                                                prevPinchSpan = curSpan
+                                            } else {
+                                                val zoom = (curSpan / oldSpan).coerceIn(0.6f, 1.65f)
+                                                val pan = curCentroid - oldCentroid
+                                                val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
+                                                val safeW = canvasBoxWpx.coerceAtLeast(1f)
+                                                val safeH = canvasBoxHpx.coerceAtLeast(1f)
+                                                val locks = liveLocks
+                                                if (liveEditingFillMedia && resolvedTargetId == liveSelectedId && hasActiveTextureRecursive(targetLayer)) {
+                                                    val rot = event.calculateRotation()
+                                                    if (zoom != 1f || rot != 0f || pan != Offset.Zero) {
+                                                        val span = min(safeW, safeH).coerceAtLeast(48f) * targetLayer.scale.coerceAtLeast(0.2f)
+                                                        val layerCenterX = safeW * 0.5f + targetLayer.offsetXNorm * safeW
+                                                        val layerCenterY = safeH * 0.5f + targetLayer.offsetYNorm * safeH
+                                                        val rawFx = (oldCentroid.x / safeCanvasZ) - layerCenterX
+                                                        val rawFy = (oldCentroid.y / safeCanvasZ) - layerCenterY
+                                                        val rad = Math.toRadians((-targetLayer.rotationDeg).toDouble())
+                                                        val cosR = cos(rad).toFloat()
+                                                        val sinR = sin(rad).toFloat()
+                                                        val focalXRatio = (rawFx * cosR - rawFy * sinR) / span
+                                                        val focalYRatio = (rawFx * sinR + rawFy * cosR) / span
+                                                        val rawPx = pan.x / safeCanvasZ
+                                                        val rawPy = pan.y / safeCanvasZ
+                                                        val dxRatio = (rawPx * cosR - rawPy * sinR) / span
+                                                        val dyRatio = (rawPx * sinR + rawPy * cosR) / span
+                                                        onTransformFillMedia(dxRatio, dyRatio, zoom, rot, focalXRatio, focalYRatio)
+                                                    }
+                                                } else if (!locks.zoomLocked && (abs(zoom - 1f) > 0.0002f || pan != Offset.Zero)) {
+                                                    val focalRelXNorm = ((oldCentroid.x / safeCanvasZ) - safeW * 0.5f) / safeW
+                                                    val focalRelYNorm = ((oldCentroid.y / safeCanvasZ) - safeH * 0.5f) / safeH
+                                                    val panDxNorm = (pan.x / safeCanvasZ) / safeW
+                                                    val panDyNorm = (pan.y / safeCanvasZ) / safeH
+                                                    onPinchZoomAnchored(
+                                                        resolvedTargetId,
                                                         zoom,
-                                                        rot
+                                                        focalRelXNorm,
+                                                        focalRelYNorm,
+                                                        panDxNorm,
+                                                        panDyNorm
                                                     )
                                                 }
-                                            } else if (zoom != 1f && !locks.zoomLocked) {
-                                                onTransformLayer(
-                                                    targetId,
-                                                    0f,
-                                                    0f,
-                                                    zoom,
-                                                    0f,
-                                                    1f,
-                                                    1f
-                                                )
+                                                prevPinchCentroid = curCentroid
+                                                prevPinchSpan = curSpan
                                             }
                                             event.changes.forEach { it.consume() }
-                                        } else if (pressedCount >= 2 && targetId == null) {
+                                        } else if (pressedCount >= 2 && resolvedTargetId == null) {
                                             // Canvas zoom & pan are permanently locked: consume 2-finger pinch on empty canvas without zooming/moving canvas
                                             directTouchState.suppressTapUntilAllUp = true
+                                            prevPinchIds = emptySet()
+                                            prevPinchCentroid = null
+                                            prevPinchSpan = null
                                             event.changes.forEach { it.consume() }
-                                        } else if (twoFingerLayerActive && pressedCount < 2) {
-                                            // Second finger lifted while first finger remains down:
-                                            // Return control to child 1-finger move seamlessly without jump.
-                                            twoFingerLayerActive = false
-                                            event.changes.forEach { change ->
-                                                if (!change.pressed) change.consume()
+                                        } else if (pressedCount < 2) {
+                                            prevPinchIds = emptySet()
+                                            prevPinchCentroid = null
+                                            prevPinchSpan = null
+                                            latchedPinchTargetId = null
+                                            if (twoFingerLayerActive) {
+                                                // Second finger lifted while first finger remains down:
+                                                // Return control to child 1-finger move seamlessly without jump.
+                                                twoFingerLayerActive = false
+                                                event.changes.forEach { change ->
+                                                    if (!change.pressed) change.consume()
+                                                }
                                             }
                                         }
                                     } while (event.changes.any { it.pressed })
@@ -347,7 +423,7 @@ fun EditorCanvasViewport(
                         // Main-pass: quick-tap empty canvas dismisses selection; 1-finger drag when selected acts as trackpad (strictly axis-locked cardinal move) or pans active fill-media texture
                         .pointerInput(isZoomMode, isEyedropperActive, isCropMode) {
                             val safeDensity = viewportDensity.coerceAtLeast(1f)
-                            val initialDragSlopPx = (6f * safeDensity).coerceAtLeast(5f)
+                            val initialDragSlopPx = maxOf(viewConfiguration.touchSlop, 8f * safeDensity)
                             val axisSwitchThresholdPx = (10f * safeDensity).coerceAtLeast(8f)
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
@@ -410,7 +486,10 @@ fun EditorCanvasViewport(
 
                                         val targetId = liveSelectedId
                                         val targetLayer = liveSelectedLayer
+                                        val touchStartedOnOtherLayer = directTouchState.activeLayerId != null &&
+                                            directTouchState.activeLayerId != targetId
                                         val isViewportTexturePan = allowViewportTransform &&
+                                            !touchStartedOnOtherLayer &&
                                             targetId != null &&
                                             targetLayer != null &&
                                             !targetLayer.locked &&
@@ -418,6 +497,7 @@ fun EditorCanvasViewport(
                                             hasActiveTextureRecursive(targetLayer) &&
                                             !liveLocks.positionLocked
                                         val isViewportTrackpadMove = allowViewportTransform &&
+                                            !touchStartedOnOtherLayer &&
                                             targetId != null &&
                                             targetLayer != null &&
                                             !targetLayer.locked &&
@@ -443,6 +523,8 @@ fun EditorCanvasViewport(
                                                         (totalPan.x / safeCanvasZ) / span,
                                                         (totalPan.y / safeCanvasZ) / span,
                                                         1f,
+                                                        0f,
+                                                        0f,
                                                         0f
                                                     )
                                                     active.consume()
@@ -474,6 +556,8 @@ fun EditorCanvasViewport(
                                                     (delta.x / safeCanvasZ) / span,
                                                     (delta.y / safeCanvasZ) / span,
                                                     1f,
+                                                    0f,
+                                                    0f,
                                                     0f
                                                 )
                                             } else if (gestureStarted && trackpadMode && isViewportTrackpadMove) {
@@ -750,7 +834,7 @@ fun EditorCanvasViewport(
                                 onAnchoredStretch = { _, _, _, _, _, _, _, _, _, _, _ -> },
                                 onTextWidthReflow = { _, _, _, _, _, _ -> },
                                 onTextLetterSpacingDrag = { _, _ -> },
-                                onTransformFillMedia = { _, _, _, _ -> },
+                                onTransformFillMedia = { _, _, _, _, _, _ -> },
                                 onBeginTransformTransaction = {},
                                 onEndTransformTransaction = {},
                                 onUpdateCropTransient = {},
@@ -986,7 +1070,14 @@ private fun RenderCanvasLayerNode(
         canvasHpx: Float
     ) -> Unit,
     onTextLetterSpacingDrag: (layerId: String, deltaEm: Float) -> Unit = { _, _ -> },
-    onTransformFillMedia: (dxRatio: Float, dyRatio: Float, scaleFactor: Float, rotDeltaDeg: Float) -> Unit,
+    onTransformFillMedia: (
+        dxRatio: Float,
+        dyRatio: Float,
+        scaleFactor: Float,
+        rotDeltaDeg: Float,
+        focalRelLayerXRatio: Float,
+        focalRelLayerYRatio: Float
+    ) -> Unit,
     onBeginTransformTransaction: () -> Unit,
     onEndTransformTransaction: () -> Unit,
     onUpdateCropTransient: ((ImageCropRect) -> ImageCropRect) -> Unit,
@@ -1032,7 +1123,7 @@ private fun RenderCanvasLayerNode(
         !isBeingStretched &&
         !effectiveLocked
     val hideSelectionVisuals = isCreatorViewActive && !isPreviewMirror
-    val dotAccent = if (isPrimarySelected) StudioAzure else StudioEmerald
+    val dotAccent = if (isPrimarySelected) Color(0xFF54C5F8) else StudioEmerald
 
     val liveTargetLayer by rememberUpdatedState(interactiveTarget)
     val liveChildLayer by rememberUpdatedState(layer)
@@ -1042,7 +1133,7 @@ private fun RenderCanvasLayerNode(
 
     // Gesture-only interaction:
     // - 1 finger: smooth 1:1 movement strictly locked to one cardinal axis at a time
-    // - 2 fingers: uniform zoom ONLY (no rotation, no diagonal drift)
+    // - 2 fingers: anchored uniform zoom
     val bodyGestureModifier = if (!isPreviewMirror && isInteractionEnabled && !isZoomMode && !isEyedropperActive && !effectiveLocked) {
         if ((layer is GroupLayer && layer.isExpanded && parentGroup == null) || isBeingCropped) {
             Modifier
@@ -1055,9 +1146,14 @@ private fun RenderCanvasLayerNode(
                     },
                     onGestureStart = { onBeginTransformTransaction() },
                     onGestureEnd = { onEndTransformTransaction() }
-                ) { _, pan, zoom, rotation ->
+                ) { centroid, pan, zoom, rotation ->
                     val span = (baseUnitPx * 0.72f * liveTargetLayer.scale.coerceAtLeast(0.15f)).coerceAtLeast(32f)
-                    onTransformFillMedia(pan.x / span, pan.y / span, zoom, rotation)
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val h = size.height.coerceAtLeast(1).toFloat()
+                    val prevCentroid = centroid - pan
+                    val focalXRatio = (prevCentroid.x - w * 0.5f) / w
+                    val focalYRatio = (prevCentroid.y - h * 0.5f) / h
+                    onTransformFillMedia(pan.x / span, pan.y / span, zoom, rotation, focalXRatio, focalYRatio)
                 }
             }
         } else {
@@ -4353,11 +4449,10 @@ internal fun buildShapeAwareSelectionOutlineBitmap(
     val scaleYToBuf = coreH.toFloat() / visHpx.coerceAtLeast(1f)
     val effBufPerScreen = (coreW.toFloat() / screenW).coerceAtLeast(0.05f)
 
-    val gapScreenPx = 4.5f * densityPx
-    val strokeScreenPx = maxOf(2.0f * densityPx, 1.25f / effBufPerScreen)
-    val glowScreenPx = maxOf(4.2f * densityPx, 2.2f / effBufPerScreen)
-    val maxEffectReachScreen = gapScreenPx + strokeScreenPx + glowScreenPx * 1.9f
-    val marginBuf = ceil(maxOf(maxEffectReachScreen * effBufPerScreen, 4f) + 2f).toInt().coerceIn(6, 72)
+    val gapScreenPx = 9.5f * densityPx
+    val strokeScreenPx = maxOf(2.2f * densityPx, 1.35f / effBufPerScreen)
+    val maxEffectReachScreen = gapScreenPx + strokeScreenPx + 3f
+    val marginBuf = ceil(maxOf(maxEffectReachScreen * effBufPerScreen, 4f) + 2f).toInt().coerceIn(8, 96)
 
     val totalW = coreW + marginBuf * 2
     val totalH = coreH + marginBuf * 2
@@ -4444,15 +4539,10 @@ internal fun buildShapeAwareSelectionOutlineBitmap(
     }
 
     val aaScreenPx = maxOf(1.15f / effBufPerScreen, 1.0f)
-    val glowR = (frameColorArgb ushr 16) and 0xFF
-    val glowG = (frameColorArgb ushr 8) and 0xFF
-    val glowB = frameColorArgb and 0xFF
-    val coreR = (glowR + ((255 - glowR) * 0.45f)).roundToInt().coerceIn(0, 255)
-    val coreG = (glowG + ((255 - glowG) * 0.45f)).roundToInt().coerceIn(0, 255)
-    val coreB = (glowB + ((255 - glowB) * 0.45f)).roundToInt().coerceIn(0, 255)
+    val flatR = (frameColorArgb ushr 16) and 0xFF
+    val flatG = (frameColorArgb ushr 8) and 0xFF
+    val flatB = frameColorArgb and 0xFF
 
-    val ringMidScreen = gapScreenPx + strokeScreenPx * 0.5f
-    val glowReach = glowScreenPx * 1.85f
     val outPixels = IntArray(totalPixels)
     for (i in 0 until totalPixels) {
         if (!exterior[i]) continue
@@ -4461,20 +4551,9 @@ internal fun buildShapeAwareSelectionOutlineBitmap(
         val outerEdge = smoothstep(-aaScreenPx * 0.65f, aaScreenPx * 0.65f, (gapScreenPx + strokeScreenPx) - dScreen)
         val coreAlpha = (innerEdge * outerEdge).coerceIn(0f, 1f)
 
-        val distFromRing = (abs(dScreen - ringMidScreen) - strokeScreenPx * 0.45f).coerceAtLeast(0f)
-        val glowAlpha = if (distFromRing < glowReach) {
-            val t = 1f - (distFromRing / glowReach)
-            t * t * 0.62f
-        } else 0f
-
-        val outA = (glowAlpha + coreAlpha * (1f - glowAlpha)).coerceIn(0f, 1f)
-        if (outA > 0.004f) {
-            val coreMix = (coreAlpha / outA).coerceIn(0f, 1f)
-            val r = (glowR + (coreR - glowR) * coreMix).roundToInt().coerceIn(0, 255)
-            val g = (glowG + (coreG - glowG) * coreMix).roundToInt().coerceIn(0, 255)
-            val b = (glowB + (coreB - glowB) * coreMix).roundToInt().coerceIn(0, 255)
-            val aInt = (outA * 255f).roundToInt().coerceIn(0, 255)
-            outPixels[i] = (aInt shl 24) or (r shl 16) or (g shl 8) or b
+        if (coreAlpha > 0.004f) {
+            val aInt = (coreAlpha * 255f).roundToInt().coerceIn(0, 255)
+            outPixels[i] = (aInt shl 24) or (flatR shl 16) or (flatG shl 8) or flatB
         }
     }
 
@@ -4554,9 +4633,8 @@ private fun VisualOnlySelectionFrameOverlay(
                     )
                 }
             } else {
-                val gapPx = 4.5.dp.toPx()
-                val glowW = 5.5.dp.toPx()
-                val strokeW = 1.9.dp.toPx()
+                val gapPx = 9.5.dp.toPx()
+                val strokeW = 2.2.dp.toPx()
                 val sl = (originX + localRect.left) * sx - gapPx
                 val st = (originY + localRect.top) * sy - gapPx
                 val sr = (originX + localRect.right) * sx + gapPx
@@ -4603,12 +4681,7 @@ private fun VisualOnlySelectionFrameOverlay(
                 }
                 drawPath(
                     path = fallbackPath,
-                    color = frameColor.copy(alpha = 0.35f),
-                    style = Stroke(width = glowW)
-                )
-                drawPath(
-                    path = fallbackPath,
-                    color = lerp(frameColor, Color.White, 0.38f),
+                    color = frameColor,
                     style = Stroke(width = strokeW)
                 )
             }
@@ -5071,7 +5144,7 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
     onTwoFingerZoom: (zoomFactor: Float) -> Unit
 ) {
     val safeDensity = density.coerceAtLeast(1f)
-    val initialSlopScreenPx = (4f * safeDensity).coerceAtLeast(3f)
+    val initialSlopScreenPx = maxOf(viewConfiguration.touchSlop, 8f * safeDensity)
     val axisSwitchThresholdPx = (10f * safeDensity).coerceAtLeast(8f)
 
     awaitEachGesture {
@@ -5084,11 +5157,14 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
         var overSlopScreenX = 0f
         var overSlopScreenY = 0f
         var switchAccumPerpPx = 0f
+        var prevPinchIds = emptySet<PointerId>()
+        var prevPinchSpan: Float? = null
 
         try {
             while (true) {
                 val event = awaitPointerEvent()
-                val pressedCount = event.changes.count { it.pressed }
+                val pressedChanges = event.changes.filter { it.pressed }
+                val pressedCount = pressedChanges.size
                 if (pressedCount == 0) break
 
                 if (pressedCount >= 2) {
@@ -5099,18 +5175,48 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                     pastTouchSlop = false
                     wasMultiTouch = true
                     if (event.changes.none { it.isConsumed }) {
-                        if (!gestureStarted) {
-                            gestureStarted = true
-                            onGestureStart()
+                        val curIds = pressedChanges.mapTo(HashSet()) { it.id }
+                        var sumX = 0f
+                        var sumY = 0f
+                        for (ch in pressedChanges) {
+                            sumX += ch.position.x
+                            sumY += ch.position.y
                         }
-                        val zoom = event.calculateZoom()
-                        if (zoom != 1f) {
-                            onTwoFingerZoom(zoom)
+                        val curCentroid = Offset(sumX / pressedCount, sumY / pressedCount)
+                        val curSpan = if (pressedCount == 2) {
+                            (pressedChanges[0].position - pressedChanges[1].position).getDistance()
+                        } else {
+                            var rSum = 0f
+                            for (ch in pressedChanges) {
+                                rSum += (ch.position - curCentroid).getDistance()
+                            }
+                            rSum / pressedCount
+                        }
+                        val oldSpan = prevPinchSpan
+                        if (prevPinchIds != curIds || oldSpan == null || oldSpan < 10f || curSpan < 10f) {
+                            prevPinchIds = curIds
+                            prevPinchSpan = curSpan
+                        } else {
+                            if (!gestureStarted) {
+                                gestureStarted = true
+                                onGestureStart()
+                            }
+                            val zoom = (curSpan / oldSpan).coerceIn(0.6f, 1.65f)
+                            if (abs(zoom - 1f) > 0.0002f) {
+                                onTwoFingerZoom(zoom)
+                            }
+                            prevPinchSpan = curSpan
                         }
                         event.changes.forEach { if (it.positionChanged()) it.consume() }
+                    } else {
+                        prevPinchIds = emptySet()
+                        prevPinchSpan = null
                     }
                     continue
                 }
+
+                prevPinchIds = emptySet()
+                prevPinchSpan = null
 
                 // Single finger active:
                 // If viewport Initial pass consumed it (e.g. 2nd finger down outside hitbox),
@@ -5131,14 +5237,13 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
 
                 if (wasMultiTouch) {
                     wasMultiTouch = false
-                    val switchedPointer = remaining.id != activeId
                     activeId = remaining.id
                     lockedAxis = DragAxis.NONE
                     overSlopScreenX = 0f
                     overSlopScreenY = 0f
                     switchAccumPerpPx = 0f
                     pastTouchSlop = false
-                    if (switchedPointer) continue
+                    continue
                 }
 
                 val localDelta = remaining.position - remaining.previousPosition
@@ -5270,12 +5375,25 @@ private suspend fun PointerInputScope.detectScaleAwareTransformGestures(
         var zoom = 1f
         var pan = Offset.Zero
         var pastTouchSlop = false
+        var prevIds = emptySet<PointerId>()
         awaitFirstDown(requireUnconsumed = false)
         try {
             do {
                 val event = awaitPointerEvent()
                 val canceled = event.changes.any { it.isConsumed }
                 if (!canceled) {
+                    val pressedChanges = event.changes.filter { it.pressed }
+                    val curIds = pressedChanges.mapTo(HashSet()) { it.id }
+                    if (prevIds.isNotEmpty() && curIds.isNotEmpty() && prevIds != curIds) {
+                        prevIds = curIds
+                        event.changes.forEach {
+                            if (it.positionChanged()) it.consume()
+                        }
+                        continue
+                    }
+                    if (curIds.isNotEmpty()) {
+                        prevIds = curIds
+                    }
                     val zoomChange = event.calculateZoom()
                     val rotationChange = event.calculateRotation()
                     val panChange = event.calculatePan()
@@ -5287,7 +5405,7 @@ private suspend fun PointerInputScope.detectScaleAwareTransformGestures(
 
                         val centroidSize = event.calculateCentroid(useCurrent = false).let { c ->
                             if (c == Offset.Unspecified) 0f
-                            else event.changes.filter { it.pressed }.maxOfOrNull { (it.position - c).getDistance() } ?: 0f
+                            else pressedChanges.maxOfOrNull { (it.position - c).getDistance() } ?: 0f
                         }
                         val zoomMotion = abs(1 - zoom) * centroidSize
                         val rotationMotion = abs(rotation * PI.toFloat() * centroidSize / 180f)

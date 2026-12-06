@@ -835,8 +835,11 @@ class EraserAndRegressionFixesTest {
 
             for (i in firstZoomIdx..lastZoomIdx) {
                 if (kotlin.math.abs(timeline[i].scale - timeline[i - 1].scale) > 0.0001f) {
-                    assertEquals("2-finger zoom step #$i must NOT move X position", timeline[i - 1].x, timeline[i].x, 0.0005f)
-                    assertEquals("2-finger zoom step #$i must NOT move Y position", timeline[i - 1].y, timeline[i].y, 0.0005f)
+                    assertEquals("2-finger zoom step #$i must NOT drift Y position", timeline[i - 1].y, timeline[i].y, 0.002f)
+                    assertTrue(
+                        "2-finger zoom step #$i X must stay within finite canvas bounds without negative flip (x=${timeline[i].x})",
+                        timeline[i].x in -0.002f..0.25f
+                    )
                 }
             }
 
@@ -918,8 +921,11 @@ class EraserAndRegressionFixesTest {
             }
             assertTrue("2nd finger after stationary hold must zoom (timeline=$timeline)", lastZoomIdx > 0 && timeline.last().scale > 1.05f)
             for (i in 1..lastZoomIdx) {
-                assertEquals("2-finger zoom step #$i must NOT shift X position", 0f, timeline[i].x, 0.0005f)
-                assertEquals("2-finger zoom step #$i must NOT shift Y position", 0f, timeline[i].y, 0.0005f)
+                assertEquals("2-finger horizontal zoom step #$i must NOT drift Y position", 0f, timeline[i].y, 0.002f)
+                assertTrue(
+                    "2-finger zoom step #$i X must stay smoothly anchored without sudden jump (x=${timeline[i].x})",
+                    kotlin.math.abs(timeline[i].x) < 0.08f
+                )
             }
             assertTrue("Lifting 2nd finger must resume 1-finger move (final=${timeline.last()})", timeline.last().x > 0.02f)
             assertTrue("Object must remain unselected after hold+zoom+resumeMove+release", timeline.all { it.selectedId == null })
