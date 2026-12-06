@@ -1,4 +1,4 @@
-name: Build and Publish Debug APK
+name: Build and Publish Signed Release APK
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: Build Debug APK
+  build-release-apk:
+    name: Build Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -34,23 +34,31 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Validate required release signing secrets
+        env:
+          HAS_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          if [ "$HAS_KEYSTORE_B64" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "ERROR: Missing required GitHub Actions signing secrets."
+            echo "Configure RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD in Repository Secrets."
+            echo "Refusing to generate a new keystore or fall back to debug.keystore."
+            exit 1
           fi
+
+      - name: Restore permanent release keystore to runner temp
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_TMP="${{ runner.temp }}/my-upload-key.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_TMP"
+          chmod 600 "$KEYSTORE_TMP"
+          if [ ! -s "$KEYSTORE_TMP" ]; then
+            echo "ERROR: Decoded release keystore is empty."
+            exit 1
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_TMP" >> "$GITHUB_ENV"
 
       - name: Accept Android SDK licenses and ensure SDK 36
         run: |
@@ -72,35 +80,51 @@ jobs:
             fi
           fi
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon --console=plain
+      - name: Ensure Secrets Gradle Plugin default file exists
+        run: |
+          if [ ! -f .env.example ]; then
+            echo "# No external API keys required" > .env.example
+          fi
 
-      - name: Verify debug APK exists
+      - name: Build and verify signed Release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || 'upload' }}
+        run: gradle :app:assembleRelease --stacktrace --no-daemon --console=plain
+
+      - name: Verify signed Release APK output and fingerprint
         id: apk_check
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_PATH" ]; then
-            echo "Debug APK not found at $APK_PATH"
+            echo "Signed Release APK not found at $APK_PATH"
             exit 1
           fi
           ls -lh "$APK_PATH"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Upload debug APK artifact
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/my-upload-key.jks"
+
+      - name: Upload signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
+          name: app-release-apk
           path: ${{ steps.apk_check.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish debug APK to GitHub Releases
+      - name: Publish signed Release APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="debug-build-${{ github.run_number }}-${{ github.run_attempt }}"
-          TITLE="PixelForge Debug APK (Build #${{ github.run_number }})"
-          NOTES="Automated debug APK build from commit ${{ github.sha }} on branch ${{ github.ref_name }}."
+          VERSION_CODE="$(grep -E '^VERSION_CODE=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+          VERSION_NAME="$(grep -E '^VERSION_NAME=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+          TAG="v${VERSION_NAME}-b${VERSION_CODE}-ci${{ github.run_number }}"
+          TITLE="PixelForge v${VERSION_NAME} (Code ${VERSION_CODE} / Run #${{ github.run_number }})"
+          NOTES="Automated signed Release APK build from commit ${{ github.sha }} on branch ${{ github.ref_name }}."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${{ steps.apk_check.outputs.apk_path }}" --clobber
           else

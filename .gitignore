@@ -50,6 +50,12 @@ captures/
 
 # Keystore and secrets
 debug.keystore
+*.jks
+*.keystore
+*.p12
+*.bks
+signing/release-signing.properties
+signing/backups/
 .env
 
 # Native build

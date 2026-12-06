@@ -1,0 +1,7 @@
+# Local Release Signing Credentials Template (DO NOT COMMIT REAL PASSWORDS)
+# Copy this file to signing/release-signing.properties (gitignored) for local Android Studio
+# and Personal Workflow release builds, or export KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD.
+KEYSTORE_PATH=my-upload-key.jks
+KEY_ALIAS=upload
+STORE_PASSWORD=CHANGE_ME
+KEY_PASSWORD=CHANGE_ME
