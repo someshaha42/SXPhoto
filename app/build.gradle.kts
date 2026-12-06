@@ -1,3 +1,4 @@
+import com.android.apksig.ApkVerifier
 import java.io.File
 import java.io.FileInputStream
 import java.security.KeyStore
@@ -422,18 +423,32 @@ abstract class VerifyReleaseApkSignatureTask : DefaultTask() {
       throw GradleException("apksigner verification failed for ${apk.name}:\n$output")
     }
 
-    val digestMatch = Regex("Signer #1 certificate SHA-256 digest:\\s*([0-9a-fA-F]{64})")
+    val verifierResult = ApkVerifier.Builder(apk).build().verify()
+    if (!verifierResult.isVerified) {
+      throw GradleException("ApkVerifier rejected ${apk.name}: ${verifierResult.errors}")
+    }
+
+    val certDigests = verifierResult.signerCertificates.map { cert ->
+      MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        .joinToString("") { "%02x".format(it) }
+    }
+
+    val parsedFromCli = Regex("certificate\\s+SHA-256\\s+digest:\\s*([0-9a-fA-F:]{64,95})", RegexOption.IGNORE_CASE)
       .find(output)
       ?.groupValues
       ?.getOrNull(1)
+      ?.replace(":", "")
       ?.lowercase()
-      ?: throw GradleException("Could not parse Signer #1 SHA-256 digest from apksigner output.")
 
-    if (digestMatch != expectedNormalized) {
+    val actualNormalized = certDigests.firstOrNull()
+      ?: parsedFromCli
+      ?: throw GradleException("Could not determine signer SHA-256 digest for ${apk.name}. apksigner output:\n$output")
+
+    if (actualNormalized != expectedNormalized) {
       throw GradleException(
         "Signed Release APK SHA-256 mismatch!\n" +
           "Expected: $expectedNormalized\n" +
-          "Actual:   $digestMatch"
+          "Actual:   $actualNormalized"
       )
     }
 
