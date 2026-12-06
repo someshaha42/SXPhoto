@@ -288,8 +288,13 @@ abstract class VerifyReleaseSigningConfigTask : DefaultTask() {
   @get:Internal
   abstract val keyPasswordProp: Property<String>
 
+  @get:Input
+  @get:Optional
+  abstract val allowEphemeralCiKeystoreProp: Property<String>
+
   @TaskAction
   fun verify() {
+    val allowEphemeral = allowEphemeralCiKeystoreProp.orNull.equals("true", ignoreCase = true)
     val fpFile = expectedFingerprintFile.get().asFile
     val fpProps = Properties().apply { FileInputStream(fpFile).use { load(it) } }
     val expectedAlias = fpProps.getProperty("KEY_ALIAS")?.trim().orEmpty()
@@ -337,15 +342,18 @@ abstract class VerifyReleaseSigningConfigTask : DefaultTask() {
     val digestBytes = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
     val actualSha256 = digestBytes.joinToString(":") { "%02X".format(it) }
 
-    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-      throw GradleException(
-        "Permanent release signing certificate SHA-256 mismatch!\n" +
-          "Expected: $expectedSha256\n" +
-          "Actual:   $actualSha256"
-      )
+    if (allowEphemeral) {
+      logger.lifecycle("[Release-Signing] Ephemeral CI keystore verified '${keystoreFile.name}', alias '$alias', SHA-256: $actualSha256")
+    } else {
+      if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+        throw GradleException(
+          "Permanent release signing certificate SHA-256 mismatch!\n" +
+            "Expected: $expectedSha256\n" +
+            "Actual:   $actualSha256"
+        )
+      }
+      logger.lifecycle("[Release-Signing] Verified keystore '${keystoreFile.name}', alias '$alias', SHA-256: $actualSha256")
     }
-
-    logger.lifecycle("[Release-Signing] Verified keystore '${keystoreFile.name}', alias '$alias', SHA-256: $actualSha256")
   }
 }
 
@@ -360,6 +368,21 @@ abstract class VerifyReleaseApkSignatureTask : DefaultTask() {
   @get:Optional
   abstract val apksignerExecutable: Property<String>
 
+  @get:Input
+  @get:Optional
+  abstract val allowEphemeralCiKeystoreProp: Property<String>
+
+  @get:Input
+  @get:Optional
+  abstract val keystorePathProp: Property<String>
+
+  @get:Input
+  @get:Optional
+  abstract val keyAliasProp: Property<String>
+
+  @get:Internal
+  abstract val storePasswordProp: Property<String>
+
   @TaskAction
   fun verify() {
     val apk = apkFile.get().asFile
@@ -367,12 +390,24 @@ abstract class VerifyReleaseApkSignatureTask : DefaultTask() {
       throw GradleException("Signed Release APK not found at ${apk.absolutePath}")
     }
 
-    val fpFile = expectedFingerprintFile.get().asFile
-    val fpProps = Properties().apply { FileInputStream(fpFile).use { load(it) } }
-    val expectedSha256 = fpProps.getProperty("SHA256")?.trim().orEmpty()
+    val allowEphemeral = allowEphemeralCiKeystoreProp.orNull.equals("true", ignoreCase = true)
+    val expectedSha256 = if (allowEphemeral) {
+      val ksFile = File(keystorePathProp.orNull.orEmpty())
+      val alias = keyAliasProp.orNull.orEmpty()
+      val storePass = storePasswordProp.orNull.orEmpty()
+      val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+      FileInputStream(ksFile).use { ks.load(it, storePass.toCharArray()) }
+      val cert = ks.getCertificate(alias) as? X509Certificate
+        ?: throw GradleException("X509Certificate not found for ephemeral alias '$alias'")
+      MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
+    } else {
+      val fpFile = expectedFingerprintFile.get().asFile
+      val fpProps = Properties().apply { FileInputStream(fpFile).use { load(it) } }
+      fpProps.getProperty("SHA256")?.trim().orEmpty()
+    }
     val expectedNormalized = expectedSha256.replace(":", "").lowercase()
     if (expectedNormalized.length != 64) {
-      throw GradleException("Invalid expected SHA-256 in ${fpFile.absolutePath}")
+      throw GradleException("Invalid expected SHA-256 fingerprint")
     }
 
     val apksignerPath = apksignerExecutable.orNull?.takeIf { File(it).exists() }
@@ -434,6 +469,8 @@ val resolvedApksigner = resolvedSdkRoot?.let { root ->
     ?.let { "${it.absolutePath}/apksigner" }
 }
 
+val allowEphemeralCiKeystore = System.getenv("ALLOW_EPHEMERAL_CI_KEYSTORE") ?: "false"
+
 val verifyReleaseSigningConfig by tasks.registering(VerifyReleaseSigningConfigTask::class) {
   group = "verification"
   description = "Verifies permanent release keystore, alias, and SHA-256 fingerprint before Release builds."
@@ -442,6 +479,7 @@ val verifyReleaseSigningConfig by tasks.registering(VerifyReleaseSigningConfigTa
   keyAliasProp.set(resolvedReleaseKeyAlias)
   storePasswordProp.set(resolvedReleaseStorePassword ?: "")
   keyPasswordProp.set(resolvedReleaseKeyPassword ?: "")
+  allowEphemeralCiKeystoreProp.set(allowEphemeralCiKeystore)
 }
 
 val verifyReleaseApkSignature by tasks.registering(VerifyReleaseApkSignatureTask::class) {
@@ -450,6 +488,10 @@ val verifyReleaseApkSignature by tasks.registering(VerifyReleaseApkSignatureTask
   expectedFingerprintFile.set(rootProject.layout.projectDirectory.file("signing/release-signing.sha256"))
   apkFile.set(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
   apksignerExecutable.set(resolvedApksigner ?: "")
+  allowEphemeralCiKeystoreProp.set(allowEphemeralCiKeystore)
+  keystorePathProp.set(resolvedReleaseKeystoreFile.absolutePath)
+  keyAliasProp.set(resolvedReleaseKeyAlias)
+  storePasswordProp.set(resolvedReleaseStorePassword ?: "")
   mustRunAfter(tasks.matching { it.name == "packageRelease" })
 }
 

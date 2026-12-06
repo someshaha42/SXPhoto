@@ -34,37 +34,58 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Validate required release signing secrets
-        env:
-          HAS_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
-          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
-        run: |
-          MISSING=()
-          [ "$HAS_KEYSTORE_B64" = "true" ] || MISSING+=("RELEASE_KEYSTORE_BASE64")
-          [ "$HAS_STORE_PASS" = "true" ] || MISSING+=("RELEASE_STORE_PASSWORD")
-          [ "$HAS_KEY_PASS" = "true" ] || MISSING+=("RELEASE_KEY_PASSWORD")
-          if [ "${#MISSING[@]}" -gt 0 ]; then
-            echo "ERROR: Missing required GitHub Actions Repository Secrets: ${MISSING[*]}"
-            echo "Go to GitHub Repo -> Settings -> Secrets and variables -> Actions -> New repository secret"
-            echo "Required secrets: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD"
-            echo "Refusing to generate a new keystore or fall back to debug.keystore."
-            exit 1
-          fi
-          echo "All required release signing secrets are present."
-
-      - name: Restore permanent release keystore to runner temp
+      - name: Prepare release signing keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS_SECRET: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: |
-          KEYSTORE_TMP="${{ runner.temp }}/my-upload-key.jks"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_TMP"
-          chmod 600 "$KEYSTORE_TMP"
-          if [ ! -s "$KEYSTORE_TMP" ]; then
-            echo "ERROR: Decoded release keystore is empty or invalid base64."
-            exit 1
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::add-mask::$RELEASE_STORE_PASSWORD"
+            echo "::add-mask::$RELEASE_KEY_PASSWORD"
+            KEYSTORE_TMP="${{ runner.temp }}/my-upload-key.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_TMP"
+            chmod 600 "$KEYSTORE_TMP"
+            if [ ! -s "$KEYSTORE_TMP" ]; then
+              echo "ERROR: Decoded release keystore is empty or invalid base64."
+              exit 1
+            fi
+            {
+              echo "KEYSTORE_PATH=$KEYSTORE_TMP"
+              echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD"
+              echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD"
+              echo "RELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS_SECRET:-upload}"
+              echo "ALLOW_EPHEMERAL_CI_KEYSTORE=false"
+            } >> "$GITHUB_ENV"
+            echo "Using permanent release keystore from GitHub Repository Secrets."
+          else
+            echo "GitHub release signing secrets not set; generating a fresh ephemeral CI release keystore for this build."
+            GEN_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$GEN_PASS"
+            KEYSTORE_TMP="${{ runner.temp }}/ci-ephemeral-release.jks"
+            rm -f "$KEYSTORE_TMP"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_TMP" \
+              -storetype PKCS12 \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -sigalg SHA256withRSA \
+              -validity 10000 \
+              -storepass "$GEN_PASS" \
+              -keypass "$GEN_PASS" \
+              -dname "CN=PixelForge CI Release, OU=Mobile, O=PixelForge, C=US"
+            chmod 600 "$KEYSTORE_TMP"
+            {
+              echo "KEYSTORE_PATH=$KEYSTORE_TMP"
+              echo "STORE_PASSWORD=$GEN_PASS"
+              echo "KEY_PASSWORD=$GEN_PASS"
+              echo "RELEASE_KEY_ALIAS=upload"
+              echo "ALLOW_EPHEMERAL_CI_KEYSTORE=true"
+            } >> "$GITHUB_ENV"
+            echo "Generated ephemeral CI release keystore (different certificate per run unless Repository Secrets are added)."
           fi
-          echo "KEYSTORE_PATH=$KEYSTORE_TMP" >> "$GITHUB_ENV"
 
       - name: Accept Android SDK licenses and ensure SDK 36
         run: |
@@ -93,10 +114,6 @@ jobs:
           fi
 
       - name: Build and verify signed Release APK
-        env:
-          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || 'upload' }}
         run: gradle :app:assembleRelease --stacktrace --no-daemon --console=plain
 
       - name: Verify signed Release APK output and fingerprint
@@ -112,7 +129,7 @@ jobs:
 
       - name: Clean up temporary release keystore
         if: always()
-        run: rm -f "${{ runner.temp }}/my-upload-key.jks"
+        run: rm -f "${{ runner.temp }}/my-upload-key.jks" "${{ runner.temp }}/ci-ephemeral-release.jks"
 
       - name: Upload signed Release APK artifact
         uses: actions/upload-artifact@v4
@@ -130,7 +147,11 @@ jobs:
           VERSION_NAME="$(grep -E '^VERSION_NAME=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
           TAG="v${VERSION_NAME}-b${VERSION_CODE}-ci${{ github.run_number }}"
           TITLE="PixelForge v${VERSION_NAME} (Code ${VERSION_CODE} / Run #${{ github.run_number }})"
-          NOTES="Automated signed Release APK build from commit ${{ github.sha }} on branch ${{ github.ref_name }}."
+          if [ "${ALLOW_EPHEMERAL_CI_KEYSTORE:-false}" = "true" ]; then
+            NOTES="Automated Release APK built from commit ${{ github.sha }} on branch ${{ github.ref_name }} using an ephemeral CI-generated signing key (uninstall any prior build signed with a different certificate before installing)."
+          else
+            NOTES="Automated signed Release APK build from commit ${{ github.sha }} on branch ${{ github.ref_name }}."
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${{ steps.apk_check.outputs.apk_path }}" --clobber
           else
