@@ -67,6 +67,17 @@ data class FontMetadata(
             classification == FontClassification.MIXED_TEXT_COLOR_EMOJI ||
             hasEmojiCoverage
     }
+
+    /**
+     * Returns true when the font contains color graphics tables (COLR/CPAL, CBDT/CBLC, sbix, SVG)
+     * or is classified as a Color Emoji / Mixed Text + Color Emoji font.
+     * These fonts are shown exclusively inside the Emoji -> Application list.
+     */
+    fun hasEmojiAndColorGraphics(): Boolean {
+        return colorTableType != ColorTableType.NONE ||
+            classification == FontClassification.COLOR_EMOJI ||
+            classification == FontClassification.MIXED_TEXT_COLOR_EMOJI
+    }
 }
 
 enum class FontImportStatus {

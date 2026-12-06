@@ -30,18 +30,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.compat.rememberDeviceEnvironment
+import com.example.data.AppThemeMode
 import com.example.data.ProjectEntity
 import com.example.ui.theme.StudioAtmosphericBackground
 import com.example.ui.theme.StudioAzure
@@ -92,6 +98,8 @@ import java.util.Locale
 fun HomeScreen(
     projects: List<ProjectEntity>,
     statusBanner: String? = null,
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onClearBanner: () -> Unit = {},
     onSavedMediaClick: () -> Unit = {},
     onNewProjectClick: () -> Unit,
@@ -103,6 +111,7 @@ fun HomeScreen(
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy • hh:mm a", Locale.getDefault()) }
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedProjectIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var themeMenuExpanded by remember { mutableStateOf(false) }
     val isSelectionMode = selectedProjectIds.isNotEmpty()
     val style = StudioStyleTheme.colors
 
@@ -175,6 +184,107 @@ fun HomeScreen(
                                     contentDescription = "Clear Selection",
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
+                            }
+                        } else {
+                            Box {
+                                val themeButtonIcon = when (themeMode) {
+                                    AppThemeMode.AUTO -> Icons.Rounded.BrightnessAuto
+                                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .neumorphicRaised(
+                                            cornerRadius = 999.dp,
+                                            surfaceOverride = style.neuSurface,
+                                            selectedBorderColor = style.glassBorderSubtle,
+                                            borderWidth = 1.dp
+                                        )
+                                        .clickable { themeMenuExpanded = true }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("home_theme_button"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = themeButtonIcon,
+                                        contentDescription = "Theme",
+                                        tint = style.ink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Theme",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = style.ink,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = themeMenuExpanded,
+                                    onDismissRequest = { themeMenuExpanded = false },
+                                    containerColor = style.glassFillStrong,
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.testTag("home_theme_menu")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppThemeMode.entries.forEach { option ->
+                                            val isSelected = themeMode == option
+                                            val optionIcon = when (option) {
+                                                AppThemeMode.AUTO -> Icons.Rounded.BrightnessAuto
+                                                AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                                AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .neumorphicRaised(
+                                                        cornerRadius = 14.dp,
+                                                        surfaceOverride = if (isSelected) {
+                                                            style.minimalistPrimary.copy(alpha = if (style.isDark) 0.24f else 0.14f)
+                                                        } else {
+                                                            style.neuSurface
+                                                        },
+                                                        selectedBorderColor = if (isSelected) {
+                                                            style.minimalistPrimary.copy(alpha = 0.78f)
+                                                        } else {
+                                                            style.glassBorderSubtle
+                                                        },
+                                                        borderWidth = if (isSelected) 1.5.dp else 1.dp
+                                                    )
+                                                    .clickable {
+                                                        onSelectThemeMode(option)
+                                                        themeMenuExpanded = false
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    .testTag("home_theme_option_${option.name.lowercase()}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = optionIcon,
+                                                    contentDescription = option.label,
+                                                    tint = if (isSelected) style.minimalistPrimary else style.ink,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = option.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = style.ink,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

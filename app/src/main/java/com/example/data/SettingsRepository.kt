@@ -17,8 +17,15 @@ import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "pixelforge_settings")
 
+enum class AppThemeMode(val label: String) {
+    AUTO("Auto"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
 data class AppSettings(
-    val isDarkTheme: Boolean = true,
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val isDarkTheme: Boolean = false,
     val keepLocalMediaCopy: Boolean = true,
     val unlimitedLayers: Boolean = true,
     val emojiSourceMode: EmojiSourceMode = EmojiSourceMode.SYSTEM,
@@ -39,6 +46,7 @@ data class AppSettings(
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val DARK_THEME = booleanPreferencesKey("is_dark_theme")
         val KEEP_LOCAL_MEDIA_COPY = booleanPreferencesKey("keep_local_media_copy")
         val UNLIMITED_LAYERS = booleanPreferencesKey("unlimited_layers")
@@ -62,6 +70,14 @@ class SettingsRepository(private val context: Context) {
         val mode = runCatching {
             EmojiSourceMode.valueOf(prefs[Keys.EMOJI_SOURCE_MODE] ?: EmojiSourceMode.SYSTEM.name)
         }.getOrDefault(EmojiSourceMode.SYSTEM)
+        val resolvedThemeMode = prefs[Keys.THEME_MODE]?.let { raw ->
+            runCatching { AppThemeMode.valueOf(raw) }.getOrNull()
+        } ?: AppThemeMode.LIGHT
+        val resolvedIsDarkTheme = when (resolvedThemeMode) {
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.DARK -> true
+            AppThemeMode.AUTO -> prefs[Keys.DARK_THEME] ?: false
+        }
         val expFormat = runCatching {
             ExportImageFormat.valueOf(prefs[Keys.EXPORT_FORMAT] ?: ExportImageFormat.PNG.name)
         }.getOrDefault(ExportImageFormat.PNG)
@@ -99,7 +115,8 @@ class SettingsRepository(private val context: Context) {
         }
 
         AppSettings(
-            isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
+            themeMode = resolvedThemeMode,
+            isDarkTheme = resolvedIsDarkTheme,
             keepLocalMediaCopy = prefs[Keys.KEEP_LOCAL_MEDIA_COPY] ?: true,
             unlimitedLayers = prefs[Keys.UNLIMITED_LAYERS] ?: true,
             emojiSourceMode = mode,
@@ -119,14 +136,29 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.name
+            when (mode) {
+                AppThemeMode.LIGHT -> prefs[Keys.DARK_THEME] = false
+                AppThemeMode.DARK -> prefs[Keys.DARK_THEME] = true
+                AppThemeMode.AUTO -> Unit
+            }
+        }
+    }
+
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.DARK_THEME] = enabled }
+        setThemeMode(if (enabled) AppThemeMode.DARK else AppThemeMode.LIGHT)
     }
 
     suspend fun toggleTheme() {
         context.settingsDataStore.edit { prefs ->
-            val current = prefs[Keys.DARK_THEME] ?: true
-            prefs[Keys.DARK_THEME] = !current
+            val currentMode = prefs[Keys.THEME_MODE]?.let { raw ->
+                runCatching { AppThemeMode.valueOf(raw) }.getOrNull()
+            } ?: AppThemeMode.LIGHT
+            val nextMode = if (currentMode == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
+            prefs[Keys.THEME_MODE] = nextMode.name
+            prefs[Keys.DARK_THEME] = (nextMode == AppThemeMode.DARK)
         }
     }
 

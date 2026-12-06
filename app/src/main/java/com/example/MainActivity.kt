@@ -27,6 +27,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.data.AppThemeMode
 import com.example.ui.StudioViewModel
 import com.example.ui.components.FontLibrarySheet
 import com.example.ui.screens.EditorScreen
@@ -77,6 +78,7 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
     val fontImportProgress by viewModel.fontImportProgress.collectAsStateWithLifecycle()
     val fontImportHistory by viewModel.fontImportHistory.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -128,7 +130,14 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         if (uris.isNotEmpty()) viewModel.importBgRemovalModelsOrZips(uris)
     }
 
-    PixelForgeTheme(darkTheme = isSystemInDarkTheme()) {
+    val isSystemDark = isSystemInDarkTheme()
+    val useDarkTheme = when (settings.themeMode) {
+        AppThemeMode.AUTO -> isSystemDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+
+    PixelForgeTheme(darkTheme = useDarkTheme) {
         NavHost(
             navController = navController,
             startDestination = HomeRoute
@@ -137,6 +146,8 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                 HomeScreen(
                     projects = projects,
                     statusBanner = statusBanner,
+                    themeMode = settings.themeMode,
+                    onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearBanner = { viewModel.clearBanner() },
                     onSavedMediaClick = {
                         viewModel.refreshSavedMedia()

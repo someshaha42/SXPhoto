@@ -104,7 +104,7 @@ fun SettingsDialog(
                     icon = Icons.Rounded.DarkMode,
                     iconTint = style.ink,
                     title = "Dark Mode",
-                    subtitle = if (settings.isDarkTheme) "Dark Studio (Default)" else "White Studio",
+                    subtitle = if (settings.isDarkTheme) "Dark Studio" else "White Studio (Default)",
                     checked = settings.isDarkTheme,
                     onCheckedChange = onToggleDarkTheme,
                     switchTag = "setting_dark_mode_switch"

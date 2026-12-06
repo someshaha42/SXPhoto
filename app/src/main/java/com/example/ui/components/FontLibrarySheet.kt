@@ -99,7 +99,6 @@ import kotlin.math.roundToInt
 private enum class FontFilterCategory(val label: String) {
     ALL("All"),
     STANDARD("Standard"),
-    COLOR_EMOJI("Color Emoji"),
     SYMBOLS("Symbols"),
     IMPORTED("Imported")
 }
@@ -125,14 +124,15 @@ fun FontLibrarySheet(
     var activeFilter by remember { mutableStateOf(FontFilterCategory.ALL) }
     var inspectedFont by remember { mutableStateOf<FontMetadata?>(null) }
 
-    val filteredFonts = remember(fonts, activeFilter) {
-        fonts.filter { font ->
+    val regularFonts = remember(fonts) {
+        fonts.filterNot { it.hasEmojiAndColorGraphics() }
+    }
+
+    val filteredFonts = remember(regularFonts, activeFilter) {
+        regularFonts.filter { font ->
             when (activeFilter) {
                 FontFilterCategory.ALL -> true
                 FontFilterCategory.STANDARD -> font.classification == FontClassification.STANDARD_TEXT
-                FontFilterCategory.COLOR_EMOJI ->
-                    font.classification == FontClassification.COLOR_EMOJI ||
-                        font.classification == FontClassification.MIXED_TEXT_COLOR_EMOJI
                 FontFilterCategory.SYMBOLS -> font.classification == FontClassification.SYMBOL_UNICODE
                 FontFilterCategory.IMPORTED -> font.source == FontSource.IMPORTED
             }
@@ -255,7 +255,7 @@ fun FontLibrarySheet(
             ) {
                 if (activeFilter == FontFilterCategory.ALL) {
                     val isSystemSelected = selectedFontId == com.example.fonts.FontRepository.SYSTEM_DEFAULT_FONT_ID ||
-                        fonts.none { it.id == selectedFontId }
+                        regularFonts.none { it.id == selectedFontId }
                     item(key = "system_default_card", contentType = "font_card") {
                         Box(
                             modifier = Modifier

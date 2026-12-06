@@ -512,7 +512,9 @@ class FontRepository(
             renderEngine.registerFonts(newlyImported)
             _fonts.value = current
             saveImportedRegistry(current.filter { it.source == FontSource.IMPORTED })
-            _selectedFontId.value = newlyImported.first().id
+            newlyImported.firstOrNull { !it.hasEmojiAndColorGraphics() }?.let { regularFont ->
+                _selectedFontId.value = regularFont.id
+            }
         }
 
         val importedCount = newlyImported.size

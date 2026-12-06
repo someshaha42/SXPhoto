@@ -218,6 +218,7 @@ fun EditorCanvasViewport(
     val liveSelectedLayer by rememberUpdatedState(
         StudioViewModel.findLayerRecursive(document.layers, document.selectedLayerId)
     )
+    val liveLayers by rememberUpdatedState(document.layers)
     val liveCanvasZoom by rememberUpdatedState(canvasZoom)
     val liveLocks by rememberUpdatedState(transformLocks)
     val liveEditingFillMedia by rememberUpdatedState(isEditingFillMedia)
@@ -225,6 +226,7 @@ fun EditorCanvasViewport(
     val liveOnDrawMove by rememberUpdatedState(onDrawStrokeMove)
     val liveOnDrawEnd by rememberUpdatedState(onDrawStrokeEnd)
     val liveOnDrawCancel by rememberUpdatedState(onDrawStrokeCancel)
+    val directTouchState = remember { DirectTouchLayerState() }
     val viewportDensity = LocalDensity.current.density
 
     BoxWithConstraints(
@@ -271,19 +273,23 @@ fun EditorCanvasViewport(
                 } else if (!isEyedropperActive && !isDrawMode) {
                     val allowViewportTransform = !isCropMode
                     Modifier
-                        // Viewport-wide 2-finger pinch-zoom strictly for the selected object (canvas itself stays permanently locked at 1x)
+                        // Viewport-wide 2-finger pinch-zoom for the touched (selected or unselected) or currently selected object (canvas itself stays locked at 1x)
                         .pointerInput(isZoomMode, isEyedropperActive, isCropMode) {
                             if (!allowViewportTransform) return@pointerInput
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                directTouchState.suppressTapUntilAllUp = false
                                 var twoFingerLayerActive = false
+                                var hadTwoFingerZoomThisGesture = false
                                 try {
                                     do {
                                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                                         val pressedCount = event.changes.count { it.pressed }
-                                        val targetId = liveSelectedId
-                                        val targetLayer = liveSelectedLayer
+                                        val targetId = directTouchState.activeLayerId ?: liveSelectedId
+                                        val targetLayer = targetId?.let { StudioViewModel.findLayerRecursive(liveLayers, it) }
                                         if (pressedCount >= 2 && targetId != null && targetLayer != null && !targetLayer.locked) {
+                                            directTouchState.suppressTapUntilAllUp = true
+                                            hadTwoFingerZoomThisGesture = true
                                             if (!twoFingerLayerActive) {
                                                 twoFingerLayerActive = true
                                                 onBeginTransformTransaction()
@@ -293,7 +299,7 @@ fun EditorCanvasViewport(
                                             val safeW = canvasBoxWpx.coerceAtLeast(1f)
                                             val safeH = canvasBoxHpx.coerceAtLeast(1f)
                                             val locks = liveLocks
-                                            if (liveEditingFillMedia && hasActiveTextureRecursive(targetLayer)) {
+                                            if (liveEditingFillMedia && targetId == liveSelectedId && hasActiveTextureRecursive(targetLayer)) {
                                                 val pan = event.calculatePan()
                                                 val rot = event.calculateRotation()
                                                 if (zoom != 1f || rot != 0f || pan != Offset.Zero) {
@@ -319,13 +325,20 @@ fun EditorCanvasViewport(
                                             event.changes.forEach { it.consume() }
                                         } else if (pressedCount >= 2 && targetId == null) {
                                             // Canvas zoom & pan are permanently locked: consume 2-finger pinch on empty canvas without zooming/moving canvas
+                                            directTouchState.suppressTapUntilAllUp = true
                                             event.changes.forEach { it.consume() }
                                         } else if (twoFingerLayerActive && pressedCount < 2) {
-                                            event.changes.forEach { it.consume() }
+                                            // Second finger lifted while first finger remains down:
+                                            // Return control to child 1-finger move seamlessly without jump.
+                                            twoFingerLayerActive = false
+                                            event.changes.forEach { change ->
+                                                if (!change.pressed) change.consume()
+                                            }
                                         }
                                     } while (event.changes.any { it.pressed })
                                 } finally {
-                                    if (twoFingerLayerActive) {
+                                    directTouchState.activeLayerId = null
+                                    if (twoFingerLayerActive || hadTwoFingerZoomThisGesture) {
                                         onEndTransformTransaction()
                                     }
                                 }
@@ -674,7 +687,8 @@ fun EditorCanvasViewport(
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
                                 onUpdateCropTransient = onUpdateCropTransient,
-                                onCommitCrop = onCommitCrop
+                                onCommitCrop = onCommitCrop,
+                                directTouchState = directTouchState
                             )
                         }
                     }
@@ -976,7 +990,8 @@ private fun RenderCanvasLayerNode(
     onBeginTransformTransaction: () -> Unit,
     onEndTransformTransaction: () -> Unit,
     onUpdateCropTransient: ((ImageCropRect) -> ImageCropRect) -> Unit,
-    onCommitCrop: ((ImageCropRect) -> ImageCropRect) -> Unit
+    onCommitCrop: ((ImageCropRect) -> ImageCropRect) -> Unit,
+    directTouchState: DirectTouchLayerState? = null
 ) {
     if (!layer.visible) return
     val density = LocalDensity.current.density
@@ -1047,14 +1062,35 @@ private fun RenderCanvasLayerNode(
             }
         } else {
             Modifier
+                .pointerInput(interactiveTargetId, effectiveLocked) {
+                    if (effectiveLocked) return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        directTouchState?.activeLayerId = interactiveTargetId
+                    }
+                }
                 .pointerInput(interactiveTargetId, isEyedropperActive, liveTargetLayer is TextLayer) {
                     if (liveTargetLayer is TextLayer) {
                         detectTapGestures(
-                            onTap = { onLayerTapped(interactiveTargetId) },
-                            onDoubleTap = { onLayerDoubleTapped(interactiveTargetId) }
+                            onTap = {
+                                if (directTouchState?.suppressTapUntilAllUp != true) {
+                                    onLayerTapped(interactiveTargetId)
+                                }
+                            },
+                            onDoubleTap = {
+                                if (directTouchState?.suppressTapUntilAllUp != true) {
+                                    onLayerDoubleTapped(interactiveTargetId)
+                                }
+                            }
                         )
                     } else {
-                        detectTapGestures(onTap = { onLayerTapped(interactiveTargetId) })
+                        detectTapGestures(
+                            onTap = {
+                                if (directTouchState?.suppressTapUntilAllUp != true) {
+                                    onLayerTapped(interactiveTargetId)
+                                }
+                            }
+                        )
                     }
                 }
                 .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
@@ -1211,14 +1247,35 @@ private fun RenderCanvasLayerNode(
                         width = with(densityLocal) { tinyTouchAssistRectPx.width().toDp() },
                         height = with(densityLocal) { tinyTouchAssistRectPx.height().toDp() }
                     )
+                    .pointerInput(interactiveTargetId, effectiveLocked) {
+                        if (effectiveLocked) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            directTouchState?.activeLayerId = interactiveTargetId
+                        }
+                    }
                     .pointerInput(interactiveTargetId, isEyedropperActive, liveTargetLayer is TextLayer) {
                         if (liveTargetLayer is TextLayer) {
                             detectTapGestures(
-                                onTap = { onLayerTapped(interactiveTargetId) },
-                                onDoubleTap = { onLayerDoubleTapped(interactiveTargetId) }
+                                onTap = {
+                                    if (directTouchState?.suppressTapUntilAllUp != true) {
+                                        onLayerTapped(interactiveTargetId)
+                                    }
+                                },
+                                onDoubleTap = {
+                                    if (directTouchState?.suppressTapUntilAllUp != true) {
+                                        onLayerDoubleTapped(interactiveTargetId)
+                                    }
+                                }
                             )
                         } else {
-                            detectTapGestures(onTap = { onLayerTapped(interactiveTargetId) })
+                            detectTapGestures(
+                                onTap = {
+                                    if (directTouchState?.suppressTapUntilAllUp != true) {
+                                        onLayerTapped(interactiveTargetId)
+                                    }
+                                }
+                            )
                         }
                     }
                     .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
@@ -1739,7 +1796,8 @@ private fun RenderCanvasLayerNode(
                                         onBeginTransformTransaction = onBeginTransformTransaction,
                                         onEndTransformTransaction = onEndTransformTransaction,
                                         onUpdateCropTransient = onUpdateCropTransient,
-                                        onCommitCrop = onCommitCrop
+                                        onCommitCrop = onCommitCrop,
+                                        directTouchState = directTouchState
                                     )
                                 }
                             }
@@ -4999,6 +5057,11 @@ private fun computeEffectiveNormalizedRect(
  *   (Horizontal OR Vertical; never diagonal / two axes simultaneously).
  * - 2 fingers scale/zoom ONLY (rotation and 2-finger pan are completely disabled).
  */
+private class DirectTouchLayerState {
+    var activeLayerId: String? = null
+    var suppressTapUntilAllUp: Boolean = false
+}
+
 private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
     density: Float,
     screenDeltaConverter: (localDelta: Offset) -> Offset,
@@ -5016,7 +5079,7 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
         var activeId = down.id
         var pastTouchSlop = false
         var gestureStarted = false
-        var twoFingerZooming = false
+        var wasMultiTouch = false
         var lockedAxis = DragAxis.NONE
         var overSlopScreenX = 0f
         var overSlopScreenY = 0f
@@ -5033,7 +5096,8 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                     overSlopScreenX = 0f
                     overSlopScreenY = 0f
                     switchAccumPerpPx = 0f
-                    twoFingerZooming = true
+                    pastTouchSlop = false
+                    wasMultiTouch = true
                     if (event.changes.none { it.isConsumed }) {
                         if (!gestureStarted) {
                             gestureStarted = true
@@ -5048,20 +5112,36 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                     continue
                 }
 
-                // Single finger active
-                if (twoFingerZooming) {
-                    // Wait cleanly until all fingers lift after a 2-finger pinch to prevent residual jump
-                    continue
-                }
-                if (event.changes.any { it.isConsumed }) {
+                // Single finger active:
+                // If viewport Initial pass consumed it (e.g. 2nd finger down outside hitbox),
+                // stay in standby until 2nd finger lifts so we can resume 1-finger move cleanly.
+                if (event.changes.any { it.isConsumed && it.pressed }) {
+                    lockedAxis = DragAxis.NONE
+                    overSlopScreenX = 0f
+                    overSlopScreenY = 0f
+                    switchAccumPerpPx = 0f
+                    pastTouchSlop = false
+                    wasMultiTouch = true
                     continue
                 }
 
-                val change = event.changes.firstOrNull { it.id == activeId && it.pressed }
-                    ?: event.changes.firstOrNull { it.pressed }?.also { activeId = it.id }
+                val remaining = event.changes.firstOrNull { it.id == activeId && it.pressed }
+                    ?: event.changes.firstOrNull { it.pressed }
                     ?: break
 
-                val localDelta = change.position - change.previousPosition
+                if (wasMultiTouch) {
+                    wasMultiTouch = false
+                    val switchedPointer = remaining.id != activeId
+                    activeId = remaining.id
+                    lockedAxis = DragAxis.NONE
+                    overSlopScreenX = 0f
+                    overSlopScreenY = 0f
+                    switchAccumPerpPx = 0f
+                    pastTouchSlop = false
+                    if (switchedPointer) continue
+                }
+
+                val localDelta = remaining.position - remaining.previousPosition
                 if (localDelta == Offset.Zero) continue
                 val screenDelta = screenDeltaConverter(localDelta)
 
@@ -5082,10 +5162,10 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                             onAxisMove(0f, overSlopScreenY)
                         }
                         switchAccumPerpPx = 0f
-                        change.consume()
+                        remaining.consume()
                     }
                 } else {
-                    change.consume()
+                    remaining.consume()
                     when (lockedAxis) {
                         DragAxis.HORIZONTAL -> {
                             if (abs(screenDelta.y) > abs(screenDelta.x) * 1.15f && abs(screenDelta.y) > 0.35f) {

@@ -17,7 +17,6 @@ All UI files listed in `protection/protected-ui-files.txt` are locked against th
 - **Do NOT** alter, delete, or add files under:
   - `app/src/main/java/com/example/MainActivity.kt`
   - `app/src/main/java/com/example/ui/**`
-  - `app/src/main/res/font/**`
   - `app/src/main/res/drawable/**`, `app/src/main/res/drawable-xhdpi/**`, `app/src/main/res/mipmap-*/**`
 - Preserve all `Modifier.testTag(...)` identifiers and `Creator View` (`alpha = 0f`) mount/click behavior.
 

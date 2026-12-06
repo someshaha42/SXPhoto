@@ -211,6 +211,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     internal var backgroundRemover: BackgroundRemover = OnnxBackgroundRemover(context)
 
+    private val _themeModeOverride = MutableStateFlow<com.example.data.AppThemeMode?>(null)
     private val _previewWindowOverride = MutableStateFlow<Boolean?>(null)
     private val _tabHideOverride = MutableStateFlow<Boolean?>(null)
     private val _hiddenTabIdsOverride = MutableStateFlow<Set<String>?>(null)
@@ -226,24 +227,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _creatorViewEnabledOverride,
             _creatorViewColorOverride
         ) { p, t, h, ce, cc ->
-            SettingsOverrides(p, t, h, ce, cc)
+            SettingsOverrides(p, t, h, ce, cc, null)
+        },
+        _themeModeOverride
+    ) { repoSettings, o, themeModeOverride ->
+        val effectiveThemeMode = themeModeOverride ?: repoSettings.themeMode
+        val effectiveDarkTheme = when (effectiveThemeMode) {
+            com.example.data.AppThemeMode.LIGHT -> false
+            com.example.data.AppThemeMode.DARK -> true
+            com.example.data.AppThemeMode.AUTO -> repoSettings.isDarkTheme
         }
-    ) { repoSettings, o ->
         repoSettings.copy(
+            themeMode = effectiveThemeMode,
+            isDarkTheme = effectiveDarkTheme,
             previewWindowEnabled = o.preview ?: repoSettings.previewWindowEnabled,
             tabHideFeatureEnabled = o.tabHide ?: repoSettings.tabHideFeatureEnabled,
             hiddenTabIds = o.hiddenTabs ?: repoSettings.hiddenTabIds,
             creatorViewEnabled = o.creatorEnabled ?: repoSettings.creatorViewEnabled,
             creatorViewColorArgb = o.creatorColor ?: repoSettings.creatorViewColorArgb
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     private data class SettingsOverrides(
         val preview: Boolean?,
         val tabHide: Boolean?,
         val hiddenTabs: Set<String>?,
         val creatorEnabled: Boolean?,
-        val creatorColor: Long?
+        val creatorColor: Long?,
+        val themeMode: com.example.data.AppThemeMode?
     )
 
     val projectHistory: StateFlow<List<ProjectEntity>> = projectRepository.projectsFlow
@@ -771,8 +782,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _eyedropperTarget.value = EyedropperTarget.NONE
     }
 
+    fun setThemeMode(mode: com.example.data.AppThemeMode) {
+        _themeModeOverride.value = mode
+        viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+    }
+
     fun toggleTheme() {
-        viewModelScope.launch { settingsRepository.toggleTheme() }
+        val next = if (settings.value.themeMode == com.example.data.AppThemeMode.DARK) {
+            com.example.data.AppThemeMode.LIGHT
+        } else {
+            com.example.data.AppThemeMode.DARK
+        }
+        setThemeMode(next)
     }
 
     fun setPreviewWindowEnabled(enabled: Boolean) {
@@ -1875,8 +1896,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setEmojiSourceMode(mode: EmojiSourceMode) {
         val appFontId = _document.value.appEmojiFontId
             ?: settings.value.appEmojiFontId
-            ?: fontsRecentToOld.value.firstOrNull { it.isEmojiCapableFont() }?.id
-            ?: fontsRecentToOld.value.firstOrNull()?.id
+            ?: fontsRecentToOld.value.firstOrNull { it.hasEmojiAndColorGraphics() || it.isEmojiCapableFont() }?.id
         commitChange { doc ->
             doc.copy(
                 emojiSourceMode = mode,

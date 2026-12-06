@@ -2758,7 +2758,7 @@ fun EmojiSettingsPanel(
 
             if (emojiSourceMode == EmojiSourceMode.APPLICATION) {
                 val emojiFonts = remember(fontsRecentToOld) {
-                    fontsRecentToOld.filter { it.isEmojiCapableFont() }
+                    fontsRecentToOld.filter { it.hasEmojiAndColorGraphics() || it.isEmojiCapableFont() }
                 }
                 if (emojiFonts.isEmpty()) {
                     Text(

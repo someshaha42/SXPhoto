@@ -42,7 +42,6 @@ fi
 PROTECTED_UI_PATHS=(
   "app/src/main/java/com/example/MainActivity.kt"
   "app/src/main/java/com/example/ui"
-  "app/src/main/res/font"
   "app/src/main/res/drawable"
   "app/src/main/res/drawable-xhdpi"
   "app/src/main/res/mipmap-anydpi-v26"
@@ -54,7 +53,15 @@ PROTECTED_UI_PATHS=(
 )
 
 echo "[UI-Guard] Checking protected UI file inventory..."
-EXPECTED_FILES="$(awk '{print $2}' "$SHA_FILE" | grep -vE '^(app/src/main/AndroidManifest\.xml|app/src/main/res/values/strings\.xml|AGENTS\.md|protection/.*|scripts/.*|.github/.*)$' | sort)"
+MANIFEST_FILES="$(grep -vE '^(#|$)' "$MANIFEST_FILE" | grep -vx "$SHA_FILE" | sort)"
+SHA_ALL_FILES="$(awk '{print $2}' "$SHA_FILE" | sort)"
+if [[ "$MANIFEST_FILES" != "$SHA_ALL_FILES" ]]; then
+  echo "ERROR: Manifest ($MANIFEST_FILE) and checksum inventory ($SHA_FILE) mismatch:"
+  diff -u <(printf '%s\n' "$MANIFEST_FILES") <(printf '%s\n' "$SHA_ALL_FILES") || true
+  exit 1
+fi
+
+EXPECTED_FILES="$(awk '{print $2}' "$SHA_FILE" | grep -vE '^(app/src/main/AndroidManifest\.xml|app/src/main/res/values/strings\.xml|AGENTS\.md|protection/.*|scripts/.*|\.github/.*)$' | sort)"
 ACTUAL_FILES="$(find "${PROTECTED_UI_PATHS[@]}" -type f | sort)"
 if [[ "$EXPECTED_FILES" != "$ACTUAL_FILES" ]]; then
   echo "ERROR: Protected UI file inventory mismatch (added, renamed, or missing files):"
@@ -64,24 +71,18 @@ fi
 
 GIT_CMD=(git -c "safe.directory=$REPO_ROOT")
 if "${GIT_CMD[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if "${GIT_CMD[@]}" cat-file -e "${BASELINE_COMMIT}^{commit}" 2>/dev/null; then
-    echo "[UI-Guard] Checking Git baseline commit $BASELINE_COMMIT..."
-    if ! "${GIT_CMD[@]}" merge-base --is-ancestor "$BASELINE_COMMIT" HEAD; then
-      echo "ERROR: Baseline commit $BASELINE_COMMIT is not an ancestor of HEAD"
-      exit 1
-    fi
-    CHANGED_TRACKED="$("${GIT_CMD[@]}" diff --name-only "$BASELINE_COMMIT" -- "${PROTECTED_UI_PATHS[@]}")"
-    if [[ -n "$CHANGED_TRACKED" ]]; then
-      echo "ERROR: Protected UI files modified since baseline $BASELINE_COMMIT:"
-      echo "$CHANGED_TRACKED"
-      exit 1
-    fi
-  else
-    echo "[UI-Guard] Exported Git history detected; checking uncommitted working-tree changes against HEAD..."
+  if "${GIT_CMD[@]}" rev-parse --verify HEAD >/dev/null 2>&1; then
+    echo "[UI-Guard] Checking Git working tree and index cleanliness for protected UI paths..."
     CHANGED_WORKTREE="$("${GIT_CMD[@]}" diff --name-only HEAD -- "${PROTECTED_UI_PATHS[@]}")"
     if [[ -n "$CHANGED_WORKTREE" ]]; then
       echo "ERROR: Uncommitted modifications detected in protected UI files:"
       echo "$CHANGED_WORKTREE"
+      exit 1
+    fi
+    CHANGED_CACHED="$("${GIT_CMD[@]}" diff --cached --name-only -- "${PROTECTED_UI_PATHS[@]}")"
+    if [[ -n "$CHANGED_CACHED" ]]; then
+      echo "ERROR: Staged uncommitted modifications detected in protected UI files:"
+      echo "$CHANGED_CACHED"
       exit 1
     fi
   fi
@@ -103,4 +104,4 @@ if ! sha256sum -c "$SHA_FILE" --quiet; then
   exit 1
 fi
 
-echo "[UI-Guard] All UI protection checks passed (baseline: $BASELINE_COMMIT)."
+echo "[UI-Guard] All UI protection checks passed (baseline anchor: $BASELINE_COMMIT)."

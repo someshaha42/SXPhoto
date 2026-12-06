@@ -15,18 +15,25 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppThemeMode
 import com.example.draw.DrawEngine
 import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
+import com.example.fonts.FontDiagnosticsSnapshot
+import com.example.fonts.FontImportProgress
 import com.example.fonts.FontRepository
 import com.example.model.EmojiSourceMode
 import com.example.model.ImageLayer
 import com.example.model.TextLayer
 import com.example.ui.StudioViewModel
 import com.example.ui.ToolDrawerTab
+import com.example.ui.components.FontLibrarySheet
 import com.example.ui.screens.EditorScreen
+import com.example.ui.screens.HomeScreen
 import com.example.ui.theme.PixelForgeTheme
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -663,5 +670,312 @@ class EraserAndRegressionFixesTest {
 
         origFile.delete()
         cutoutFile.delete()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun colorEmojiFontsAreExcludedFromNormalListsAndShownOnlyInEmojiApplicationList() {
+        val vm = StudioViewModel(context as android.app.Application)
+        vm.createNewProject()
+
+        val colorEmojiTtf = java.io.File(context.cacheDir, "ColorGraphicsEmoji_${System.nanoTime()}.ttf").apply {
+            writeBytes(buildMinimalTtfBytes(listOf("head", "maxp", "COLR", "CPAL", "cmap")))
+        }
+        val regularTtf = java.io.File(context.cacheDir, "CleanRegular_${System.nanoTime()}.ttf").apply {
+            writeBytes(buildMinimalTtfBytes(listOf("head", "maxp", "glyf", "cmap")))
+        }
+        kotlinx.coroutines.runBlocking {
+            vm.fontRepository.importFontUris(
+                listOf(
+                    android.net.Uri.fromFile(colorEmojiTtf),
+                    android.net.Uri.fromFile(regularTtf)
+                )
+            )
+            vm.fontRepository.clearImportProgressMessage()
+        }
+
+        val emojiMeta = vm.fonts.value.firstOrNull { it.fileName == colorEmojiTtf.name }!!
+        val regularMeta = vm.fonts.value.firstOrNull { it.fileName == regularTtf.name }!!
+        assertTrue(emojiMeta.hasEmojiAndColorGraphics())
+        assertFalse(regularMeta.hasEmojiAndColorGraphics())
+        // Importing batch containing color+emoji font must pick regular font as active text font, never the emoji font
+        assertEquals(regularMeta.id, vm.selectedFontId.value)
+
+        val showSheet = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            PixelForgeTheme {
+                EditorScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onPickPhotosDirect = {},
+                    onOpenFontLibrary = { showSheet.value = true }
+                )
+                if (showSheet.value) {
+                    FontLibrarySheet(
+                        fonts = vm.fonts.value,
+                        selectedFontId = vm.selectedFontId.value,
+                        renderEngine = vm.fontRenderEngine,
+                        importProgress = FontImportProgress(),
+                        importHistory = emptyList(),
+                        diagnostics = FontDiagnosticsSnapshot(),
+                        onSelectFont = {},
+                        onImportFontsClick = {},
+                        onImportArchiveClick = {},
+                        onDeleteFont = {},
+                        onClearImportStatus = {},
+                        onRefreshDiagnostics = {},
+                        onDismiss = { showSheet.value = false }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread {
+            vm.openToolDrawer(ToolDrawerTab.FONT)
+            vm.setEmojiSourceMode(EmojiSourceMode.APPLICATION)
+        }
+        composeRule.waitForIdle()
+
+        // Normal font drawer list shows ONLY regular fonts (never color-emoji font)
+        composeRule.onNodeWithTag("editor_font_item_${regularMeta.fileName}").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_font_item_${emojiMeta.fileName}").assertDoesNotExist()
+
+        // Emoji -> Application list shows the color-emoji font
+        composeRule.onNodeWithTag("font_header_emoji_tab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("emoji_app_font_${emojiMeta.fileName}").performScrollTo().assertIsDisplayed()
+
+        // Full FontLibrarySheet also excludes the color-emoji font from regular font browsing
+        composeRule.runOnUiThread { showSheet.value = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("font_card_${regularMeta.fileName}").assertIsDisplayed()
+        composeRule.onNodeWithTag("font_card_${emojiMeta.fileName}").assertDoesNotExist()
+
+        colorEmojiTtf.delete()
+        regularTtf.delete()
+    }
+
+    private data class LayerTransformSnapshot(
+        val x: Float,
+        val y: Float,
+        val scale: Float,
+        val selectedId: String?
+    )
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun unselectedObjectSupportsOneFingerMoveThenTwoFingerZoomThenResumeOneFingerMove() {
+        val vm = StudioViewModel(context as android.app.Application)
+        var textId = ""
+        composeRule.runOnUiThread {
+            vm.createNewProject()
+            textId = vm.addTextLayer("TOUCH PINCH")!!
+            vm.selectLayer(null)
+        }
+
+        val timeline = mutableListOf<LayerTransformSnapshot>()
+        val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            vm.document.collect { doc ->
+                val layer = StudioViewModel.findLayerRecursive(doc.layers, textId) as? TextLayer ?: return@collect
+                val snap = LayerTransformSnapshot(layer.offsetXNorm, layer.offsetYNorm, layer.scale, doc.selectedLayerId)
+                if (timeline.lastOrNull() != snap) {
+                    timeline.add(snap)
+                }
+            }
+        }
+
+        try {
+            composeRule.setContent {
+                PixelForgeTheme {
+                    EditorScreen(
+                        viewModel = vm,
+                        onNavigateBack = {},
+                        onPickPhotosDirect = {},
+                        onOpenFontLibrary = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            assertEquals(null, vm.document.value.selectedLayerId)
+
+            // Hold 1st finger on unselected object -> drag -> add 2nd finger & pinch zoom (position stays fixed!) -> lift 2nd finger -> move with remaining 1st finger
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                val p1 = center + Offset(-20f, 0f)
+                val p2 = center + Offset(20f, 0f)
+                down(0, p1)
+                moveBy(0, Offset(40f, 0f))
+                moveBy(0, Offset(20f, 0f))
+                // Second finger touches down and spreads outward to zoom (even shifting both fingers asymmetrically should NOT pan position)
+                down(1, p2)
+                moveTo(0, currentPosition(0)!! + Offset(-25f, -5f))
+                moveTo(1, p2 + Offset(55f, 5f))
+                move()
+                moveTo(0, currentPosition(0)!! + Offset(-20f, 0f))
+                moveTo(1, currentPosition(1)!! + Offset(40f, 0f))
+                move()
+                // Lift 2nd finger while 1st finger stays down, then drag horizontally again
+                up(1)
+                moveBy(0, Offset(45f, 0f))
+                moveBy(0, Offset(45f, 0f))
+                up(0)
+            }
+            composeRule.waitForIdle()
+
+            // Verify chronological timeline across Stages 1, 2, 3:
+            val firstZoomIdx = timeline.indexOfFirst { it.scale > 1.001f }
+            val lastZoomIdx = timeline.indexOfLast { idxSnap ->
+                val idx = timeline.indexOf(idxSnap)
+                idx > 0 && kotlin.math.abs(idxSnap.scale - timeline[idx - 1].scale) > 0.001f
+            }
+            assertTrue("Stage 2 (2-finger zoom) must produce scale > 1.05f (timeline=$timeline)", firstZoomIdx > 0 && timeline.last().scale > 1.05f)
+            val prePinchSnap = timeline[firstZoomIdx - 1]
+            assertTrue("Stage 1 (1st-finger drag) must move X before 2nd finger touches down (prePinch=$prePinchSnap)", prePinchSnap.x > 0.01f)
+            assertEquals("Stage 1 horizontal drag must lock Y=0", 0f, prePinchSnap.y, 0.0005f)
+
+            for (i in firstZoomIdx..lastZoomIdx) {
+                if (kotlin.math.abs(timeline[i].scale - timeline[i - 1].scale) > 0.0001f) {
+                    assertEquals("2-finger zoom step #$i must NOT move X position", timeline[i - 1].x, timeline[i].x, 0.0005f)
+                    assertEquals("2-finger zoom step #$i must NOT move Y position", timeline[i - 1].y, timeline[i].y, 0.0005f)
+                }
+            }
+
+            val endOfPinchX = timeline[lastZoomIdx].x
+            val finalSnap = timeline.last()
+            assertTrue(
+                "Stage 3 (resumed 1-finger move after lifting 2nd finger) must shift X further (finalX=${finalSnap.x}, endOfPinchX=$endOfPinchX)",
+                finalSnap.x > endOfPinchX + 0.02f
+            )
+            assertTrue("Unselected object must stay unselected throughout hold+drag+pinch+resume+lift", timeline.all { it.selectedId == null })
+
+            // Stage 4: Quick single tap and release MUST select the object
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                click(center)
+            }
+            composeRule.mainClock.advanceTimeBy(450L)
+            composeRule.waitForIdle()
+            assertEquals("Quick single tap on object must select it", textId, vm.document.value.selectedLayerId)
+        } finally {
+            collectJob.cancel()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun stationaryHoldOnUnselectedObjectTransitionsToPinchZoomThenResumeMoveAndStaysUnselected() {
+        val vm = StudioViewModel(context as android.app.Application)
+        var textId = ""
+        composeRule.runOnUiThread {
+            vm.createNewProject()
+            textId = vm.addTextLayer("HOLD PINCH")!!
+            vm.selectLayer(null)
+        }
+
+        val timeline = mutableListOf<LayerTransformSnapshot>()
+        val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            vm.document.collect { doc ->
+                val layer = StudioViewModel.findLayerRecursive(doc.layers, textId) as? TextLayer ?: return@collect
+                val snap = LayerTransformSnapshot(layer.offsetXNorm, layer.offsetYNorm, layer.scale, doc.selectedLayerId)
+                if (timeline.lastOrNull() != snap) {
+                    timeline.add(snap)
+                }
+            }
+        }
+
+        try {
+            composeRule.setContent {
+                PixelForgeTheme {
+                    EditorScreen(
+                        viewModel = vm,
+                        onNavigateBack = {},
+                        onPickPhotosDirect = {},
+                        onOpenFontLibrary = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Hold 1st finger WITHOUT dragging -> add 2nd finger -> spread to zoom (zero pan!) -> lift 2nd finger -> drag remaining 1st finger -> lift
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                val p1 = center + Offset(-20f, 0f)
+                val p2 = center + Offset(20f, 0f)
+                down(0, p1)
+                advanceEventTime(120L)
+                down(1, p2)
+                moveTo(0, currentPosition(0)!! + Offset(-30f, 0f))
+                moveTo(1, p2 + Offset(50f, 0f))
+                move()
+                up(1)
+                moveBy(0, Offset(50f, 0f))
+                moveBy(0, Offset(40f, 0f))
+                up(0)
+            }
+            composeRule.waitForIdle()
+
+            val lastZoomIdx = timeline.indexOfLast { idxSnap ->
+                val idx = timeline.indexOf(idxSnap)
+                idx > 0 && kotlin.math.abs(idxSnap.scale - timeline[idx - 1].scale) > 0.001f
+            }
+            assertTrue("2nd finger after stationary hold must zoom (timeline=$timeline)", lastZoomIdx > 0 && timeline.last().scale > 1.05f)
+            for (i in 1..lastZoomIdx) {
+                assertEquals("2-finger zoom step #$i must NOT shift X position", 0f, timeline[i].x, 0.0005f)
+                assertEquals("2-finger zoom step #$i must NOT shift Y position", 0f, timeline[i].y, 0.0005f)
+            }
+            assertTrue("Lifting 2nd finger must resume 1-finger move (final=${timeline.last()})", timeline.last().x > 0.02f)
+            assertTrue("Object must remain unselected after hold+zoom+resumeMove+release", timeline.all { it.selectedId == null })
+        } finally {
+            collectJob.cancel()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun homeScreenThemeSelectorDefaultsToLightAndSwitchesAutoLightDark() {
+        val vm = StudioViewModel(context as android.app.Application)
+        assertEquals("Default theme mode on first launch must be Light", AppThemeMode.LIGHT, vm.settings.value.themeMode)
+        assertFalse("Default theme must not be dark", vm.settings.value.isDarkTheme)
+
+        composeRule.setContent {
+            val settings = vm.settings.collectAsStateWithLifecycle().value
+            val useDark = when (settings.themeMode) {
+                AppThemeMode.AUTO -> false
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            PixelForgeTheme(darkTheme = useDark) {
+                HomeScreen(
+                    projects = emptyList(),
+                    themeMode = settings.themeMode,
+                    onSelectThemeMode = { vm.setThemeMode(it) },
+                    onNewProjectClick = {},
+                    onOpenProject = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_theme_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_theme_option_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_theme_option_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_theme_option_dark").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemeMode.DARK, vm.settings.value.themeMode)
+        assertTrue(vm.settings.value.isDarkTheme)
+
+        composeRule.onNodeWithTag("home_theme_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_theme_option_auto").performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemeMode.AUTO, vm.settings.value.themeMode)
+
+        composeRule.onNodeWithTag("home_theme_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_theme_option_light").performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemeMode.LIGHT, vm.settings.value.themeMode)
+        assertFalse(vm.settings.value.isDarkTheme)
     }
 }

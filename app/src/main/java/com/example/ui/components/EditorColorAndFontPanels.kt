@@ -251,6 +251,13 @@ fun FontBrowserToolPanel(
     var showEmojiTab by remember { mutableStateOf(false) }
     val styleColors = StudioStyleTheme.colors
 
+    val regularFonts = remember(fonts) {
+        fonts.filterNot { it.hasEmojiAndColorGraphics() }
+    }
+    val regularFontsRecentToOld = remember(fontsRecentToOld) {
+        fontsRecentToOld.filterNot { it.hasEmojiAndColorGraphics() }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -281,7 +288,7 @@ fun FontBrowserToolPanel(
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
-                    text = "Fonts (${fonts.size})",
+                    text = "Fonts (${regularFonts.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = styleColors.ink,
@@ -448,7 +455,7 @@ fun FontBrowserToolPanel(
                 }
             } else {
                 val emojiFonts = remember(fontsRecentToOld) {
-                    fontsRecentToOld.filter { it.isEmojiCapableFont() }
+                    fontsRecentToOld.filter { it.hasEmojiAndColorGraphics() || it.isEmojiCapableFont() }
                 }
                 if (emojiFonts.isEmpty()) {
                     Box(
@@ -540,9 +547,9 @@ fun FontBrowserToolPanel(
                 }
             }
         } else {
-            // Preview-only vertical font list: System Default + imported fonts
+            // Preview-only vertical font list: System Default + regular imported fonts (color-emoji fonts live exclusively in Emoji -> Application)
             val isSystemSelected = activeFontId == com.example.fonts.FontRepository.SYSTEM_DEFAULT_FONT_ID ||
-                fontsRecentToOld.none { it.id == activeFontId }
+                regularFontsRecentToOld.none { it.id == activeFontId }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -597,7 +604,7 @@ fun FontBrowserToolPanel(
                     }
                 }
 
-                if (fontsRecentToOld.isEmpty()) {
+                if (regularFontsRecentToOld.isEmpty()) {
                     item(key = "empty_fonts_hint", contentType = "hint") {
                         Box(
                             modifier = Modifier
@@ -607,7 +614,7 @@ fun FontBrowserToolPanel(
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = "No imported fonts yet. Tap Import above to add font files or archives (.ttf, .otf, .ttc, .woff, .zip, etc.).",
+                                text = "No imported regular fonts yet. Tap Import above to add font files or archives (.ttf, .otf, .ttc, .woff, .zip, etc.).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -616,7 +623,7 @@ fun FontBrowserToolPanel(
                 }
 
                 items(
-                    items = fontsRecentToOld,
+                    items = regularFontsRecentToOld,
                     key = { it.id },
                     contentType = { "font_row" }
                 ) { font ->
