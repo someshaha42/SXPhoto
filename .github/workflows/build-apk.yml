@@ -33,6 +33,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+          cache-disabled: true
 
       - name: Prepare release signing keystore
         env:
@@ -114,7 +115,20 @@ jobs:
           fi
 
       - name: Build and verify signed Release APK
-        run: gradle :app:assembleRelease --stacktrace --no-daemon --console=plain
+        run: |
+          set +e
+          gradle :app:assembleRelease --no-daemon --no-configuration-cache --max-workers=2 --console=plain 2>&1 | tee /tmp/gradle-release.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "First Gradle release build attempt failed (exit $STATUS); retrying once with --refresh-dependencies..."
+            gradle :app:assembleRelease --no-daemon --no-configuration-cache --max-workers=2 --refresh-dependencies --console=plain 2>&1 | tee /tmp/gradle-release-retry.log
+            STATUS=${PIPESTATUS[0]}
+            if [ "$STATUS" -ne 0 ]; then
+              echo "=== Concise Failure Summary ==="
+              grep -E -A 25 "^(\* What went wrong:|FAILURE:|Caused by:)" /tmp/gradle-release-retry.log | head -n 80 || true
+              exit "$STATUS"
+            fi
+          fi
 
       - name: Verify signed Release APK output and fingerprint
         id: apk_check
