@@ -36,8 +36,14 @@ class BgModelRepository(private val context: Context) {
         private const val MAX_ZIP_ENTRIES = 5000
 
         private val COMPANION_WEIGHT_EXTENSIONS = setOf(
-            "data", "onnx_data", "bin", "weights", "safetensors", "pb"
+            "data", "onnx_data", "bin", "weights", "safetensors", "pb", "ort"
         )
+        private val IGNORED_NON_MODEL_EXTENSIONS = setOf(
+            "txt", "md", "json", "yaml", "yml", "py", "sh", "bat",
+            "png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "pdf",
+            "xml", "html", "css", "js", "csv", "log", "license"
+        )
+        private val SHARDED_DATA_REGEX = Regex(".*\\.(data|onnx_data|weights|bin)[._-]?\\d+$")
     }
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
@@ -100,8 +106,11 @@ class BgModelRepository(private val context: Context) {
                                 batchOnnxFiles.add(targetFile)
                             } else if (isCompanionWeightFile(lower)) {
                                 batchHasCompanionData = true
+                            } else if (isIgnoredNonModelFile(lower)) {
+                                runCatching { targetFile.delete() }
+                                skipped++
                             } else {
-                                // Keep unrecognized non-empty single model file if user selected an unnamed .onnx file
+                                // Keep unrecognized non-empty single model file only if it parses as a valid ONNX header
                                 val renamed = File(batchDir, "$safeName.onnx")
                                 if (targetFile.renameTo(renamed)) {
                                     batchOnnxFiles.add(renamed)
@@ -255,8 +264,14 @@ class BgModelRepository(private val context: Context) {
 
     private fun isCompanionWeightFile(lowerName: String): Boolean {
         if (lowerName.endsWith(".onnx.data") || lowerName.endsWith(".onnx_data")) return true
+        if (SHARDED_DATA_REGEX.matches(lowerName)) return true
         val ext = lowerName.substringAfterLast('.', "")
         return ext in COMPANION_WEIGHT_EXTENSIONS
+    }
+
+    private fun isIgnoredNonModelFile(lowerName: String): Boolean {
+        val ext = lowerName.substringAfterLast('.', "")
+        return ext in IGNORED_NON_MODEL_EXTENSIONS
     }
 
     private fun persistImported(imported: List<OnnxModelMetadata>) {
@@ -280,6 +295,27 @@ class BgModelRepository(private val context: Context) {
     suspend fun updateNormalization(modelId: String, mode: OnnxNormalizationMode) = withContext(Dispatchers.IO) {
         val current = loadRegistry().map { meta ->
             if (meta.id == modelId) meta.copy(normalization = mode) else meta
+        }
+        saveRegistry(current)
+        refreshModels()
+    }
+
+    suspend fun updateResolvedDimensions(modelId: String, width: Int, height: Int) = withContext(Dispatchers.IO) {
+        if (width <= 0 || height <= 0) return@withContext
+        val current = loadRegistry().map { meta ->
+            if (meta.id == modelId) {
+                val layout = if (meta.isNhwc) "NHWC" else "NCHW"
+                val dtype = when {
+                    meta.isFloat16 -> " FP16"
+                    meta.isUint8 -> " U8"
+                    else -> ""
+                }
+                meta.copy(
+                    inputWidth = width,
+                    inputHeight = height,
+                    inputSpecSummary = "${width}×${height} $layout$dtype"
+                )
+            } else meta
         }
         saveRegistry(current)
         refreshModels()

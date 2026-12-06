@@ -20,11 +20,16 @@ import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
 import com.example.eraser.EraserToolState
 import com.example.bgremove.BackgroundRemover
+import com.example.bgremove.BgInferenceTimeEstimator
 import com.example.bgremove.BgModelRepository
+import com.example.bgremove.BgRemovalProgressState
+import com.example.bgremove.DynamicOnnxEngine
 import com.example.bgremove.MatteCompositor
 import com.example.bgremove.OnnxBackgroundRemover
 import com.example.bgremove.OnnxModelMetadata
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.example.data.LayerEffectsHelper
@@ -217,6 +222,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val fontRenderEngine = FontRenderEngine(context)
     val fontRepository = FontRepository(context, fontRenderEngine)
     val bgModelRepository = BgModelRepository(context)
+    val bgInferenceTimeEstimator = BgInferenceTimeEstimator(context)
 
     internal var backgroundRemover: BackgroundRemover = OnnxBackgroundRemover(context)
 
@@ -414,6 +420,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _lastBgQualityScore = MutableStateFlow<Float?>(null)
     val lastBgQualityScore: StateFlow<Float?> = _lastBgQualityScore.asStateFlow()
+
+    private val _bgRemovalProgress = MutableStateFlow<BgRemovalProgressState?>(null)
+    val bgRemovalProgress: StateFlow<BgRemovalProgressState?> = _bgRemovalProgress.asStateFlow()
 
     private var bgRemovalJob: Job? = null
 
@@ -4047,10 +4056,55 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val targetLayer: ImageLayer = selected
         val docId = doc.id
         val sourceUri = targetLayer.originalBeforeBgRemoveUri ?: targetLayer.uriString
+        val preChosenModel = allModels.firstOrNull { it.id == (overrideModelId ?: _selectedBgModelId.value) }
+            ?: allModels.firstOrNull()
+        val isWarmSession = preChosenModel != null &&
+            (backgroundRemover as? OnnxBackgroundRemover)?.isSessionCached(preChosenModel) == true
+        val estSourcePixels = targetLayer.originalWidth.coerceAtLeast(256).toLong() *
+            targetLayer.originalHeight.coerceAtLeast(256).toLong()
+        val startEpochMs = System.currentTimeMillis()
+        val initialEstimatedTotalMs = bgInferenceTimeEstimator.estimateTotalDurationMs(
+            model = preChosenModel,
+            isSessionWarm = isWarmSession,
+            sourcePixels = estSourcePixels
+        )
 
         val job = viewModelScope.launch {
             _isRemovingBackground.value = true
             _statusBanner.value = "Removing background..."
+            if (preChosenModel != null) {
+                _selectedBgModelId.value = preChosenModel.id
+                _runningBgModelId.value = preChosenModel.id
+                _bgRemovalStatusText.value = "Processing with ${preChosenModel.displayName}..."
+                _bgRemovalProgress.value = BgRemovalProgressState(
+                    modelId = preChosenModel.id,
+                    startEpochMs = startEpochMs,
+                    estimatedTotalMs = initialEstimatedTotalMs,
+                    elapsedMs = 100L
+                )
+            }
+            val tickerJob = if (preChosenModel != null) {
+                launch {
+                    while (isActive) {
+                        delay(100L)
+                        val nowElapsed = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(100L)
+                        val prev = _bgRemovalProgress.value
+                        if (prev != null && prev.modelId == preChosenModel.id) {
+                            val adjustedTotal = if (nowElapsed >= prev.estimatedTotalMs) {
+                                maxOf(prev.estimatedTotalMs, nowElapsed + 800L)
+                            } else {
+                                prev.estimatedTotalMs
+                            }
+                            _bgRemovalProgress.value = prev.copy(
+                                elapsedMs = nowElapsed,
+                                estimatedTotalMs = adjustedTotal
+                            )
+                        }
+                    }
+                }
+            } else {
+                null
+            }
             try {
                 val outcome = withContext(Dispatchers.Default) {
                     val sourceBitmap = mediaManager.decodeFullResolutionBitmapWithExif(sourceUri)
@@ -4062,21 +4116,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val cutoutBitmap: Bitmap
                     var usedModel: OnnxModelMetadata? = null
                     var qualityScore: Float? = null
+                    var measuredColdLoadMs = 0L
+                    var resolvedDynamicDims: Pair<Int, Int>? = null
                     try {
-                        val chosenModel = allModels.firstOrNull { it.id == (overrideModelId ?: _selectedBgModelId.value) }
-                            ?: allModels.firstOrNull()
-                        if (chosenModel != null) {
-                            _selectedBgModelId.value = chosenModel.id
-                            _runningBgModelId.value = chosenModel.id
-                            _bgRemovalStatusText.value = "Processing with ${chosenModel.displayName}..."
-                        }
-
+                        val chosenModel = preChosenModel
                         usedModel = chosenModel
                         val remover = backgroundRemover
                         if (chosenModel != null && remover is OnnxBackgroundRemover) {
-                            val (pred, score) = remover.predictForegroundMatteWithQuality(sourceBitmap, chosenModel)
-                            qualityScore = score
-                            cutoutBitmap = MatteCompositor.applyRefinedAlphaMaskToOriginal(sourceBitmap, pred)
+                            val execRes = remover.predictForegroundMatteWithTiming(
+                                sourceBitmap = sourceBitmap,
+                                model = chosenModel,
+                                onColdLoadMeasured = { coldMs ->
+                                    if (coldMs > 0L) {
+                                        val warmRunEstMs = bgInferenceTimeEstimator.estimateTotalDurationMs(
+                                            model = chosenModel,
+                                            isSessionWarm = true,
+                                            sourcePixels = sourceBitmap.width.toLong() * sourceBitmap.height.toLong()
+                                        )
+                                        val prevProg = _bgRemovalProgress.value
+                                        if (prevProg != null && prevProg.modelId == chosenModel.id) {
+                                            val refinedTotal = maxOf(coldMs + warmRunEstMs, prevProg.elapsedMs + 500L)
+                                            _bgRemovalProgress.value = prevProg.copy(estimatedTotalMs = refinedTotal)
+                                        }
+                                    }
+                                }
+                            )
+                            qualityScore = execRes.qualityScore
+                            measuredColdLoadMs = execRes.coldLoadMs
+                            resolvedDynamicDims = execRes.resolvedDynamicDims
+                            cutoutBitmap = MatteCompositor.applyRefinedAlphaMaskToOriginal(sourceBitmap, execRes.matte)
                         } else {
                             val fallbackMeta = chosenModel ?: OnnxModelMetadata(
                                 id = "imported:custom.onnx",
@@ -4098,6 +4166,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         projectId = docId,
                         namePrefix = baseName
                     )
+                    if (usedModel != null) {
+                        val totalDurationMs = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(100L)
+                        val infAndPostMs = (totalDurationMs - measuredColdLoadMs).coerceAtLeast(100L)
+                        bgInferenceTimeEstimator.recordActualTiming(
+                            model = usedModel,
+                            coldLoadMs = measuredColdLoadMs,
+                            inferenceAndPostMs = infAndPostMs
+                        )
+                        if (resolvedDynamicDims != null && (usedModel.inputWidth <= 0 || usedModel.inputHeight <= 0)) {
+                            bgModelRepository.updateResolvedDimensions(
+                                modelId = usedModel.id,
+                                width = resolvedDynamicDims.first,
+                                height = resolvedDynamicDims.second
+                            )
+                        }
+                    }
                     Triple(meta, cutoutBitmap, usedModel to qualityScore)
                 }
 
@@ -4132,13 +4216,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val err = t.message ?: "Background removal failed. Please try again."
+                val chosenModel = preChosenModel
+                val err = if (chosenModel != null) {
+                    DynamicOnnxEngine.formatFriendlyOnnxError(t, chosenModel)
+                } else {
+                    t.message ?: "Background removal failed. Please try again."
+                }
                 _bgRemovalStatusText.value = err
                 _statusBanner.value = err
             } finally {
+                tickerJob?.cancel()
                 if (bgRemovalJob === coroutineContext[Job]) {
                     _isRemovingBackground.value = false
                     _runningBgModelId.value = null
+                    _bgRemovalProgress.value = null
                 }
             }
         }

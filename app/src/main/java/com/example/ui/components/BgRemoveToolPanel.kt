@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -45,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.bgremove.BgInferenceTimeEstimator
+import com.example.bgremove.BgRemovalProgressState
 import com.example.bgremove.OnnxModelMetadata
 import com.example.ui.theme.MinimalistRoyalBlue
 import com.example.ui.theme.StudioAmber
@@ -66,6 +70,7 @@ fun BgRemoveToolPanel(
     hasSelectedImage: Boolean,
     statusText: String?,
     qualityScore: Float?,
+    bgRemovalProgress: BgRemovalProgressState? = null,
     onImportClick: () -> Unit,
     onProcessOrApplyClick: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -337,36 +342,81 @@ fun BgRemoveToolPanel(
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (isSelected || isRunning) FontWeight.Bold else FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            if (isRunning) {
+                                val progress = bgRemovalProgress?.takeIf { it.modelId == model.id }
+                                val elapsedMs = (progress?.elapsedMs ?: 100L).coerceAtLeast(100L)
+                                val estTotalMs = (progress?.estimatedTotalMs ?: 2000L).coerceAtLeast(elapsedMs + 100L)
+                                val startEpochMs = progress?.startEpochMs ?: System.currentTimeMillis()
+                                val endEpochMs = startEpochMs + estTotalMs
+                                val progressFraction = (elapsedMs.toFloat() / estTotalMs.coerceAtLeast(1L).toFloat())
+                                    .coerceIn(0.02f, 0.99f)
+
                                 Text(
-                                    text = model.formattedSize,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "Start ${BgInferenceTimeEstimator.formatTimerMs(elapsedMs)} / End ${BgInferenceTimeEstimator.formatTimerMs(estTotalMs)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("bg_model_running_timer_${model.id}")
                                 )
+
+                                LinearProgressIndicator(
+                                    progress = { progressFraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = StudioAmber,
+                                    trackColor = StudioAmber.copy(alpha = 0.22f)
+                                )
+
                                 Text(
-                                    text = "• ${model.inputSpecSummary}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    text = "Start ${BgInferenceTimeEstimator.formatClockTime(startEpochMs)} • End ${BgInferenceTimeEstimator.formatClockTime(endEpochMs)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("bg_model_running_clock_${model.id}")
+                                )
+                            } else {
+                                Text(
+                                    text = model.displayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = model.formattedSize,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "• ${model.inputSpecSummary}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
-                        if (isSelected) {
+                        if (isSelected && !isRunning) {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -393,7 +443,7 @@ fun BgRemoveToolPanel(
                             }
                         }
 
-                        if (isSelected || isApplied) {
+                        if ((isSelected || isApplied) && !isRunning) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = if (isSelected) "Selected" else "Applied",
@@ -402,18 +452,20 @@ fun BgRemoveToolPanel(
                             )
                         }
 
-                        IconButton(
-                            onClick = { onDeleteModel(model.id) },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("bg_model_delete_${model.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete ${model.displayName}",
-                                tint = style.ink,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (!isRunning) {
+                            IconButton(
+                                onClick = { onDeleteModel(model.id) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("bg_model_delete_${model.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete ${model.displayName}",
+                                    tint = style.ink,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -270,6 +270,7 @@ fun EditorScreen(
     val bgRemovalStatusText by viewModel.bgRemovalStatusText.collectAsStateWithLifecycle()
     val isImportingBgModels by viewModel.isImportingBgModels.collectAsStateWithLifecycle()
     val lastBgQualityScore by viewModel.lastBgQualityScore.collectAsStateWithLifecycle()
+    val bgRemovalProgress by viewModel.bgRemovalProgress.collectAsStateWithLifecycle()
     val drawState by viewModel.drawState.collectAsStateWithLifecycle()
     val activeDrawingLayerId by viewModel.activeDrawingLayerId.collectAsStateWithLifecycle()
     val activeDrawingBitmap by viewModel.activeDrawingBitmap.collectAsStateWithLifecycle()
@@ -845,6 +846,7 @@ fun EditorScreen(
                                     hasSelectedImage = selectedLayer is ImageLayer,
                                     statusText = bgRemovalStatusText,
                                     qualityScore = lastBgQualityScore,
+                                    bgRemovalProgress = bgRemovalProgress,
                                     onImportClick = onImportBgModelsClick,
                                     onProcessOrApplyClick = { viewModel.applyOrProcessSelectedBgModel() },
                                     onSelectModel = { viewModel.selectBgRemovalModel(it) },

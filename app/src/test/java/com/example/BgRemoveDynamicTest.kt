@@ -4,16 +4,25 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.bgremove.BgInferenceTimeEstimator
 import com.example.bgremove.BgModelRepository
+import com.example.bgremove.BgRemovalProgressState
 import com.example.bgremove.DynamicOnnxEngine
 import com.example.bgremove.MatteCompositor
 import com.example.bgremove.OnnxModelMetadata
@@ -21,6 +30,7 @@ import com.example.bgremove.OnnxNormalizationMode
 import com.example.model.ImageLayer
 import com.example.ui.StudioViewModel
 import com.example.ui.ToolDrawerTab
+import com.example.ui.components.BgRemoveToolPanel
 import com.example.ui.screens.EditorScreen
 import com.example.ui.theme.PixelForgeTheme
 import kotlinx.coroutines.runBlocking
@@ -124,6 +134,131 @@ class BgRemoveDynamicTest {
         )
         assertTrue(twoAndHalfGbExternal.formattedSize.endsWith("GB"))
         onnxFile.delete()
+    }
+
+    @Test
+    fun streamingProtobufInspectorSkipsWeightInputsAndUsesFixedOutputFallback() {
+        val onnxBytes = buildProtoWithWeightInputAndFixedOutput(width = 512L, height = 512L)
+        val onnxFile = File(context.cacheDir, "swin_dynamic_in_${System.nanoTime()}.onnx")
+        onnxFile.writeBytes(onnxBytes)
+
+        val inspected = DynamicOnnxEngine.inspectModelFileLightweight(onnxFile)
+        assertEquals(512, inspected.inputWidth)
+        assertEquals(512, inspected.inputHeight)
+        assertEquals("512×512 NCHW", inspected.inputSpecSummary)
+        onnxFile.delete()
+    }
+
+    @Test
+    fun uriImporterSkipsNonModelConfigFilesWhileAcceptingShardedData(): Unit = runBlocking {
+        val modelFile = File(context.cacheDir, "sharded_seg_${System.nanoTime()}.onnx").apply {
+            writeBytes(buildMinimalOnnxModelProto("input", 512L, 512L))
+        }
+        val shardFile = File(context.cacheDir, "${modelFile.name}.data_0").apply {
+            writeBytes(ByteArray(2048) { 0x11 })
+        }
+        val jsonFile = File(context.cacheDir, "config_${System.nanoTime()}.json").apply {
+            writeText("{\"ignore\": true}")
+        }
+
+        val repo = BgModelRepository(context)
+        val outcome = repo.importFromUris(
+            listOf(Uri.fromFile(modelFile), Uri.fromFile(shardFile), Uri.fromFile(jsonFile))
+        )
+        assertEquals(1, outcome.imported.size)
+        assertEquals(1, outcome.skippedCount)
+        assertTrue(outcome.imported.first().externalDataSizeBytes >= 2048L)
+
+        modelFile.delete()
+        shardFile.delete()
+        jsonFile.delete()
+    }
+
+    @Test
+    fun timerFormatterAndCalibratedEstimatorWorkAcrossTenthsAndMinutes() {
+        assertEquals("0.1", BgInferenceTimeEstimator.formatTimerSeconds(0.1f))
+        assertEquals("0.2", BgInferenceTimeEstimator.formatTimerSeconds(0.2f))
+        assertEquals("10.0", BgInferenceTimeEstimator.formatTimerSeconds(10.0f))
+        assertEquals("59.9", BgInferenceTimeEstimator.formatTimerSeconds(59.9f))
+        assertEquals("1.00", BgInferenceTimeEstimator.formatTimerSeconds(60.0f))
+        assertEquals("1.05", BgInferenceTimeEstimator.formatTimerSeconds(65.0f))
+
+        val estimator = BgInferenceTimeEstimator(context)
+        val model = OnnxModelMetadata(
+            id = "imported:BiRefNet-general-bb_swin_v1_tiny.onnx",
+            displayName = "BiRefNet-general-bb_swin_v1_tiny.onnx",
+            fileName = "BiRefNet-general-bb_swin_v1_tiny.onnx",
+            fileSizeBytes = 214L * 1024L * 1024L,
+            inputWidth = 1024,
+            inputHeight = 1024
+        )
+        val coldEst = estimator.estimateTotalDurationMs(model, isSessionWarm = false, sourcePixels = 2_000_000L)
+        val warmEst = estimator.estimateTotalDurationMs(model, isSessionWarm = true, sourcePixels = 2_000_000L)
+        assertTrue("Cold estimate ($coldEst) should exceed warm estimate ($warmEst)", coldEst > warmEst)
+
+        estimator.recordActualTiming(model, coldLoadMs = 3200L, inferenceAndPostMs = 9500L)
+        val calibratedCold = estimator.estimateTotalDurationMs(model, isSessionWarm = false, sourcePixels = 2_000_000L)
+        val calibratedWarm = estimator.estimateTotalDurationMs(model, isSessionWarm = true, sourcePixels = 2_000_000L)
+        assertEquals(12_700L, calibratedCold)
+        assertEquals(9_500L, calibratedWarm)
+    }
+
+    @Test
+    fun runningModelCardReplacesModelNameAndSizeWithLiveStartEndTimerUi() {
+        val model = OnnxModelMetadata(
+            id = "imported:BiRefNet-tiny.onnx",
+            displayName = "BiRefNet-tiny.onnx",
+            fileName = "BiRefNet-tiny.onnx",
+            fileSizeBytes = 213L * 1024L * 1024L,
+            inputWidth = 1024,
+            inputHeight = 1024,
+            inputSpecSummary = "1024×1024 NCHW"
+        )
+        val progress = BgRemovalProgressState(
+            modelId = model.id,
+            startEpochMs = 1_700_000_000_000L,
+            estimatedTotalMs = 14_200L,
+            elapsedMs = 300L
+        )
+
+        composeRule.setContent {
+            PixelForgeTheme {
+                Box(modifier = Modifier.size(380.dp, 280.dp)) {
+                    BgRemoveToolPanel(
+                        models = listOf(model),
+                        selectedModelId = model.id,
+                        runningModelId = model.id,
+                        appliedModelId = null,
+                        isRemoving = true,
+                        isImporting = false,
+                        hasSelectedImage = true,
+                        statusText = "Processing with BiRefNet-tiny.onnx...",
+                        qualityScore = null,
+                        bgRemovalProgress = progress,
+                        onImportClick = {},
+                        onProcessOrApplyClick = {},
+                        onSelectModel = {},
+                        onCycleNormalization = {},
+                        onDeleteModel = {},
+                        onOpenEraserClick = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("bg_remove_model_list")
+            .performScrollToNode(hasTestTag("bg_model_item_${model.id}"))
+        composeRule.onNodeWithTag("bg_model_running_timer_${model.id}", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("Start 0.3 / End 14.2")
+        composeRule.onNodeWithTag("bg_model_running_clock_${model.id}", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("Start ", substring = true)
+            .assertTextContains("End ", substring = true)
+        // Original model card name & size text lines inside the running card should be hidden/replaced
+        composeRule.onAllNodesWithText("BiRefNet-tiny.onnx").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("bg_model_delete_${model.id}").assertCountEquals(0)
     }
 
     @Test
@@ -242,6 +377,70 @@ class BgRemoveDynamicTest {
 
         tmpAnime.delete()
         photoFile.delete()
+    }
+
+    private fun buildProtoWithWeightInputAndFixedOutput(width: Long, height: Long): ByteArray {
+        fun writeVarint(out: ByteArrayOutputStream, value: Long) {
+            var v = value
+            while (true) {
+                if ((v and 0x7FL.inv()) == 0L) {
+                    out.write(v.toInt())
+                    return
+                }
+                out.write(((v.toInt() and 0x7F) or 0x80))
+                v = v ushr 7
+            }
+        }
+
+        fun writeBytesField(out: ByteArrayOutputStream, fieldNum: Int, bytes: ByteArray) {
+            writeVarint(out, ((fieldNum shl 3) or 2).toLong())
+            writeVarint(out, bytes.size.toLong())
+            out.write(bytes)
+        }
+
+        fun buildDim(v: Long): ByteArray {
+            val b = ByteArrayOutputStream()
+            if (v > 0L) {
+                writeVarint(b, ((1 shl 3) or 0).toLong())
+                writeVarint(b, v)
+            } else {
+                writeBytesField(b, 2, "dyn".toByteArray(Charsets.UTF_8))
+            }
+            return b.toByteArray()
+        }
+
+        fun buildValueInfo(name: String, dims: LongArray): ByteArray {
+            val shape = ByteArrayOutputStream().apply {
+                for (d in dims) writeBytesField(this, 1, buildDim(d))
+            }.toByteArray()
+            val tensorType = ByteArrayOutputStream().apply {
+                writeVarint(this, ((1 shl 3) or 0).toLong())
+                writeVarint(this, 1L)
+                writeBytesField(this, 2, shape)
+            }.toByteArray()
+            val typeProto = ByteArrayOutputStream().apply {
+                writeBytesField(this, 1, tensorType)
+            }.toByteArray()
+            return ByteArrayOutputStream().apply {
+                writeBytesField(this, 1, name.toByteArray(Charsets.UTF_8))
+                writeBytesField(this, 2, typeProto)
+            }.toByteArray()
+        }
+
+        val graphProto = ByteArrayOutputStream().apply {
+            // Conv weight falsely listed in GraphProto.input (old opset pattern)
+            writeBytesField(this, 11, buildValueInfo("encoder.conv1.weight", longArrayOf(64L, 3L, 3L, 3L)))
+            // Dynamic real image input [-1, 3, -1, -1]
+            writeBytesField(this, 11, buildValueInfo("input_image", longArrayOf(-1L, 3L, -1L, -1L)))
+            // Fixed output [1, 1, H, W]
+            writeBytesField(this, 12, buildValueInfo("output_mask", longArrayOf(1L, 1L, height, width)))
+        }.toByteArray()
+
+        return ByteArrayOutputStream().apply {
+            writeVarint(this, ((1 shl 3) or 0).toLong())
+            writeVarint(this, 8L)
+            writeBytesField(this, 7, graphProto)
+        }.toByteArray()
     }
 
     private fun buildMinimalOnnxModelProto(inputName: String, width: Long, height: Long): ByteArray {

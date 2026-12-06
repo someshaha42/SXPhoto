@@ -15,7 +15,10 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.DoubleBuffer
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
+import java.nio.LongBuffer
 import kotlin.math.abs
 import kotlin.math.exp
 
@@ -29,19 +32,30 @@ object DynamicOnnxEngine {
     private const val MAX_METADATA_MSG_BYTES = 1024 * 1024 // 1 MB safety bound for ValueInfoProto/metadata_props
     private const val MAX_OUTPUT_TENSOR_ELEMENTS = 64_000_000L
 
+    data class SegmentationRunOutcome(
+        val matte: MattePrediction,
+        val qualityScore: Float,
+        val usedWidth: Int,
+        val usedHeight: Int,
+        val resolvedDynamicDims: Pair<Int, Int>? = null
+    )
+
     private data class InputLayoutSpec(
         val inputName: String,
         val shape: LongArray,
         val javaType: OnnxJavaType,
         val isNhwc: Boolean,
         val fixedWidth: Int,
-        val fixedHeight: Int
+        val fixedHeight: Int,
+        val channels: Int = 3,
+        val is3D: Boolean = false
     )
 
     private data class ParsedOnnxProtoHeader(
         val sawGraphOrHeader: Boolean,
         val primaryInput: InputLayoutSpec?,
-        val metadataProps: Map<String, String>
+        val metadataProps: Map<String, String>,
+        val graphHintText: String
     )
 
     /**
@@ -56,9 +70,14 @@ object DynamicOnnxEngine {
         val fileName = file.name
         val lower = fileName.lowercase()
         val parsed = runCatching { inspectOnnxProtobufStream(file) }.getOrNull()
-        val inputSpec = parsed?.primaryInput ?: inferFallbackInputSpec(lower)
+        val hintText = listOfNotNull(
+            lower,
+            parsed?.graphHintText?.lowercase(),
+            parsed?.primaryInput?.inputName?.lowercase()
+        ).joinToString(" ")
+        val inputSpec = parsed?.primaryInput ?: inferFallbackInputSpec(hintText)
         val metaProps = parsed?.metadataProps.orEmpty()
-        val normalization = inferNormalization(lower, metaProps)
+        val normalization = inferNormalization(hintText, metaProps)
         val specSummary = buildSpecSummary(inputSpec)
 
         return OnnxModelMetadata(
@@ -106,20 +125,21 @@ object DynamicOnnxEngine {
         return total
     }
 
-    private fun inferFallbackInputSpec(lowerFileName: String): InputLayoutSpec {
+    private fun inferFallbackInputSpec(lowerHint: String): InputLayoutSpec {
         val dim = when {
-            lowerFileName.contains("birefnet") ||
-                lowerFileName.contains("rmbg-2") ||
-                lowerFileName.contains("rmbg2") ||
-                lowerFileName.contains("rmbg_2") ||
-                lowerFileName.contains("isnet") -> 1024
-            lowerFileName.contains("u2net") || lowerFileName.contains("silueta") -> 320
+            lowerHint.contains("birefnet") ||
+                lowerHint.contains("rmbg-2") ||
+                lowerHint.contains("rmbg2") ||
+                lowerHint.contains("rmbg_2") ||
+                lowerHint.contains("swin") ||
+                lowerHint.contains("isnet") -> 1024
+            lowerHint.contains("u2net") || lowerHint.contains("silueta") -> 320
             else -> 0
         }
         return InputLayoutSpec(
             inputName = "input",
             shape = if (dim > 0) longArrayOf(1L, 3L, dim.toLong(), dim.toLong()) else longArrayOf(1L, 3L, -1L, -1L),
-            javaType = if (lowerFileName.contains("fp16") || lowerFileName.contains("f16")) OnnxJavaType.FLOAT16 else OnnxJavaType.FLOAT,
+            javaType = if (lowerHint.contains("fp16") || lowerHint.contains("f16")) OnnxJavaType.FLOAT16 else OnnxJavaType.FLOAT,
             isNhwc = false,
             fixedWidth = dim,
             fixedHeight = dim
@@ -130,7 +150,9 @@ object DynamicOnnxEngine {
         if (!file.exists() || file.length() <= 16L) return null
         BufferedInputStream(FileInputStream(file), 64 * 1024).use { raw ->
             val inputs = mutableListOf<InputLayoutSpec>()
+            val outputs = mutableListOf<InputLayoutSpec>()
             val metadataProps = LinkedHashMap<String, String>()
+            val hintParts = mutableListOf<String>()
             var sawHeader = false
 
             while (true) {
@@ -151,17 +173,29 @@ object DynamicOnnxEngine {
                         skipFully(raw, len)
                         sawHeader = true
                     }
+                    fieldNumber == 6 && wireType == 2 -> { // doc_string
+                        val len = readVarint64OrNull(raw) ?: return null
+                        if (len in 1..2048) {
+                            hintParts.add(String(readExactBytes(raw, len.toInt()), Charsets.UTF_8))
+                        } else if (len > 0L) {
+                            skipFully(raw, len)
+                        }
+                        sawHeader = true
+                    }
                     fieldNumber == 7 && wireType == 2 -> { // graph (GraphProto)
                         val graphLen = readVarint64OrNull(raw) ?: return null
                         if (graphLen <= 0L) return null
                         sawHeader = true
-                        parseGraphProtoStream(LimitedInputStream(raw, graphLen), inputs)
+                        parseGraphProtoStream(LimitedInputStream(raw, graphLen), inputs, outputs, hintParts)
                     }
                     fieldNumber == 14 && wireType == 2 -> { // metadata_props
                         val len = readVarint64OrNull(raw) ?: return null
                         if (len in 1..MAX_METADATA_MSG_BYTES) {
                             val bytes = readExactBytes(raw, len.toInt())
-                            parseStringStringEntry(bytes)?.let { (k, v) -> metadataProps[k] = v }
+                            parseStringStringEntry(bytes)?.let { (k, v) ->
+                                metadataProps[k] = v
+                                hintParts.add("$k=$v")
+                            }
                         } else if (len > 0L) {
                             skipFully(raw, len)
                         }
@@ -173,16 +207,48 @@ object DynamicOnnxEngine {
             }
 
             if (!sawHeader && inputs.isEmpty()) return null
-            val primaryInput = inputs.firstOrNull { it.shape.size == 4 } ?: inputs.firstOrNull()
+            val chosenInput = inputs.firstOrNull { spec ->
+                val lname = spec.inputName.lowercase()
+                !lname.endsWith(".weight") && !lname.endsWith(".bias") &&
+                    !lname.contains("running_mean") && !lname.contains("running_var") &&
+                    spec.shape.size == 4 &&
+                    (spec.shape[0] <= 1L) &&
+                    (spec.channels in setOf(1, 3, 4)) &&
+                    (spec.fixedWidth <= 0 || spec.fixedWidth >= 32)
+            } ?: inputs.firstOrNull { it.shape.size == 4 && it.shape[0] <= 1L }
+                ?: inputs.firstOrNull { it.shape.size == 4 }
+                ?: inputs.firstOrNull()
+
+            // If input has dynamic spatial dimensions (-1), check if output has fixed spatial dimensions
+            val primaryInput = if (chosenInput != null && (chosenInput.fixedWidth <= 0 || chosenInput.fixedHeight <= 0)) {
+                val fixedOut = outputs.firstOrNull { it.fixedWidth >= 64 && it.fixedHeight >= 64 }
+                if (fixedOut != null) {
+                    chosenInput.copy(
+                        fixedWidth = fixedOut.fixedWidth,
+                        fixedHeight = fixedOut.fixedHeight
+                    )
+                } else {
+                    chosenInput
+                }
+            } else {
+                chosenInput
+            }
+
             return ParsedOnnxProtoHeader(
                 sawGraphOrHeader = sawHeader,
                 primaryInput = primaryInput,
-                metadataProps = metadataProps
+                metadataProps = metadataProps,
+                graphHintText = hintParts.joinToString(" ")
             )
         }
     }
 
-    private fun parseGraphProtoStream(graphStream: LimitedInputStream, outInputs: MutableList<InputLayoutSpec>) {
+    private fun parseGraphProtoStream(
+        graphStream: LimitedInputStream,
+        outInputs: MutableList<InputLayoutSpec>,
+        outOutputs: MutableList<InputLayoutSpec>,
+        outHintParts: MutableList<String>
+    ) {
         while (graphStream.remaining > 0L) {
             val tag = readVarint64OrNull(graphStream) ?: break
             if (tag <= 0L) break
@@ -191,11 +257,28 @@ object DynamicOnnxEngine {
             if (fieldNumber <= 0 || wireType > 5) break
 
             when {
+                (fieldNumber == 2 || fieldNumber == 10) && wireType == 2 -> { // graph name / doc_string
+                    val len = readVarint64OrNull(graphStream) ?: break
+                    if (len in 1..2048) {
+                        outHintParts.add(String(readExactBytes(graphStream, len.toInt()), Charsets.UTF_8))
+                    } else if (len > 0L) {
+                        skipFully(graphStream, len)
+                    }
+                }
                 fieldNumber == 11 && wireType == 2 -> { // GraphProto.input (ValueInfoProto)
                     val len = readVarint64OrNull(graphStream) ?: break
                     if (len in 1..MAX_METADATA_MSG_BYTES) {
                         val bytes = readExactBytes(graphStream, len.toInt())
                         parseValueInfoProto(bytes)?.let { outInputs.add(it) }
+                    } else if (len > 0L) {
+                        skipFully(graphStream, len)
+                    }
+                }
+                fieldNumber == 12 && wireType == 2 -> { // GraphProto.output (ValueInfoProto)
+                    val len = readVarint64OrNull(graphStream) ?: break
+                    if (len in 1..MAX_METADATA_MSG_BYTES) {
+                        val bytes = readExactBytes(graphStream, len.toInt())
+                        parseValueInfoProto(bytes)?.let { outOutputs.add(it) }
                     } else if (len > 0L) {
                         skipFully(graphStream, len)
                     }
@@ -423,17 +506,40 @@ object DynamicOnnxEngine {
         var isNhwc = false
         var fixedH = 0
         var fixedW = 0
+        var channels = 3
+        var is3D = false
         if (shape.size == 4) {
             val d1 = shape[1]
             val d2 = shape[2]
             val d3 = shape[3]
-            isNhwc = (d3 == 3L && d1 != 3L)
+            val c1Valid = d1 == 1L || d1 == 3L || d1 == 4L
+            val c3Valid = d3 == 1L || d3 == 3L || d3 == 4L
+            isNhwc = c3Valid && !c1Valid
             if (isNhwc) {
+                channels = d3.toInt().coerceIn(1, 4)
                 fixedH = if (d1 > 0L) d1.toInt() else 0
                 fixedW = if (d2 > 0L) d2.toInt() else 0
             } else {
+                channels = if (c1Valid) d1.toInt() else 3
                 fixedH = if (d2 > 0L) d2.toInt() else 0
                 fixedW = if (d3 > 0L) d3.toInt() else 0
+            }
+        } else if (shape.size == 3) {
+            is3D = true
+            val d0 = shape[0]
+            val d1 = shape[1]
+            val d2 = shape[2]
+            val c0Valid = d0 == 1L || d0 == 3L || d0 == 4L
+            val c2Valid = d2 == 1L || d2 == 3L || d2 == 4L
+            isNhwc = c2Valid && !c0Valid
+            if (isNhwc) {
+                channels = d2.toInt().coerceIn(1, 4)
+                fixedH = if (d0 > 0L) d0.toInt() else 0
+                fixedW = if (d1 > 0L) d1.toInt() else 0
+            } else {
+                channels = if (c0Valid) d0.toInt() else 3
+                fixedH = if (d1 > 0L) d1.toInt() else 0
+                fixedW = if (d2 > 0L) d2.toInt() else 0
             }
         }
         return InputLayoutSpec(
@@ -442,15 +548,25 @@ object DynamicOnnxEngine {
             javaType = javaType,
             isNhwc = isNhwc,
             fixedWidth = fixedW,
-            fixedHeight = fixedH
+            fixedHeight = fixedH,
+            channels = channels,
+            is3D = is3D
         )
     }
 
     private fun resolvePrimaryImageInput(session: OrtSession): InputLayoutSpec {
         val entries = session.inputInfo.entries
         val primaryEntry = entries.firstOrNull { (_, nodeInfo) ->
+            val tInfo = nodeInfo.info as? TensorInfo ?: return@firstOrNull false
+            if (tInfo.shape.size != 4) return@firstOrNull false
+            val s = tInfo.shape
+            (s[0] <= 1L) && ((s[1] in listOf(-1L, 1L, 3L, 4L)) || (s[3] in listOf(-1L, 1L, 3L, 4L)))
+        } ?: entries.firstOrNull { (_, nodeInfo) ->
             val tInfo = nodeInfo.info as? TensorInfo
             tInfo != null && tInfo.shape.size == 4
+        } ?: entries.firstOrNull { (_, nodeInfo) ->
+            val tInfo = nodeInfo.info as? TensorInfo
+            tInfo != null && tInfo.shape.size == 3
         } ?: entries.firstOrNull()
 
         val name = primaryEntry?.key ?: session.inputNames.firstOrNull() ?: "input"
@@ -468,25 +584,30 @@ object DynamicOnnxEngine {
     }
 
     private fun inferNormalization(
-        lowerFileName: String,
+        lowerHint: String,
         customMeta: Map<String, String>?
     ): OnnxNormalizationMode {
         val metaCombined = customMeta?.entries?.joinToString(" ") { "${it.key}=${it.value}" }?.lowercase().orEmpty()
         if (metaCombined.contains("0.485") && metaCombined.contains("0.229")) {
             return OnnxNormalizationMode.IMAGENET
         }
+        if (metaCombined.contains("0.5") && metaCombined.contains("127.5")) {
+            return OnnxNormalizationMode.MINUS_ONE_TO_ONE
+        }
         return when {
-            lowerFileName.contains("rmbg-1") || lowerFileName.contains("rmbg1") || lowerFileName.contains("rmbg_1") ->
+            lowerHint.contains("rmbg-1") || lowerHint.contains("rmbg1") || lowerHint.contains("rmbg_1") ->
                 OnnxNormalizationMode.HALF_CENTERED
-            lowerFileName.contains("isnet") || lowerFileName.contains("dis") ->
+            lowerHint.contains("isnet") || lowerHint.contains("dis") ->
                 OnnxNormalizationMode.HALF_CENTERED
-            lowerFileName.contains("birefnet") ||
-                lowerFileName.contains("rmbg-2") ||
-                lowerFileName.contains("rmbg2") ||
-                lowerFileName.contains("rmbg_2") ||
-                lowerFileName.contains("u2net") ||
-                lowerFileName.contains("silueta") ||
-                lowerFileName.contains("ben") -> OnnxNormalizationMode.IMAGENET
+            lowerHint.contains("modnet") ->
+                OnnxNormalizationMode.MINUS_ONE_TO_ONE
+            lowerHint.contains("birefnet") ||
+                lowerHint.contains("rmbg-2") ||
+                lowerHint.contains("rmbg2") ||
+                lowerHint.contains("rmbg_2") ||
+                lowerHint.contains("u2net") ||
+                lowerHint.contains("silueta") ||
+                lowerHint.contains("ben") -> OnnxNormalizationMode.IMAGENET
             else -> OnnxNormalizationMode.IMAGENET
         }
     }
@@ -521,8 +642,9 @@ object DynamicOnnxEngine {
         }
         val lower = model.fileName.lowercase()
         return when {
-            lower.contains("birefnet") || lower.contains("rmbg-2") || lower.contains("rmbg2") -> 1024 to 1024
+            lower.contains("birefnet") || lower.contains("rmbg-2") || lower.contains("rmbg2") || lower.contains("rmbg_2") || lower.contains("swin") -> 1024 to 1024
             lower.contains("isnet") || lower.contains("rmbg") -> 1024 to 1024
+            lower.contains("ben2") || lower.contains("ben_") -> 1024 to 1024
             lower.contains("u2net") || lower.contains("silueta") -> 320 to 320
             else -> MatteCompositor.computeAlignedDimensions(sourceW, sourceH, maxEdge = 512)
         }
@@ -538,25 +660,206 @@ object DynamicOnnxEngine {
         session: OrtSession,
         model: OnnxModelMetadata
     ): Pair<MattePrediction, Float> {
+        val outcome = runSegmentationModelWithRecovery(sourceBitmap, env, session, model)
+        return outcome.matte to outcome.qualityScore
+    }
+
+    fun runSegmentationModelWithRecovery(
+        sourceBitmap: Bitmap,
+        env: OrtEnvironment,
+        session: OrtSession,
+        model: OnnxModelMetadata
+    ): SegmentationRunOutcome {
         val inputSpec = resolvePrimaryImageInput(session)
-        val (targetW, targetH) = resolveTargetDimensions(
+        val (initialW, initialH) = resolveTargetDimensions(
             sourceBitmap.width,
             sourceBitmap.height,
             model,
             inputSpec.fixedWidth,
             inputSpec.fixedHeight
         )
-        val normMode = inferEffectiveNormalization(model, runCatching { session.metadata.customMetadata }.getOrNull())
-        val inputTensors = buildInputTensors(sourceBitmap, env, session, inputSpec, targetW, targetH, normMode)
-        try {
-            session.run(inputTensors).use { outputs ->
-                val (rawFloats, outW, outH) = extractBestMaskTensor(outputs, targetW, targetH)
-                val processed = postProcessMaskValues(rawFloats, outW, outH, model)
-                val quality = computeMatteQualityScore(processed, outW, outH)
-                return MattePrediction(alpha = processed, width = outW, height = outH) to quality
+        val customMeta = runCatching { session.metadata.customMetadata }.getOrNull()
+        val normHint = listOf(model.fileName.lowercase(), inputSpec.inputName.lowercase()).joinToString(" ")
+        val normMode = if (model.normalization != OnnxNormalizationMode.AUTO) {
+            model.normalization
+        } else {
+            inferNormalization(normHint, customMeta)
+        }
+
+        val initialAttempt = tryRunSinglePass(
+            sourceBitmap = sourceBitmap,
+            env = env,
+            session = session,
+            spec = inputSpec,
+            targetW = initialW,
+            targetH = initialH,
+            normMode = normMode,
+            model = model
+        )
+        if (initialAttempt.isSuccess) {
+            return initialAttempt.getOrThrow()
+        }
+
+        val primaryFailure = initialAttempt.exceptionOrNull()!!
+        val hasDynamicSpatialDims = inputSpec.fixedWidth <= 0 || inputSpec.fixedHeight <= 0
+        val isOom = primaryFailure is OutOfMemoryError || primaryFailure.cause is OutOfMemoryError
+        val isRecoverableShapeErr = isShapeOrDimensionException(primaryFailure)
+
+        if (hasDynamicSpatialDims && (isRecoverableShapeErr || isOom)) {
+            val candidates = buildAdaptiveCandidateAttempts(
+                inputSpec = inputSpec,
+                failedW = initialW,
+                failedH = initialH,
+                isOom = isOom,
+                errorMessage = primaryFailure.message
+            )
+            for ((candW, candH, candNhwc) in candidates) {
+                val candSpec = if (candNhwc == inputSpec.isNhwc) inputSpec else inputSpec.copy(isNhwc = candNhwc)
+                val attempt = tryRunSinglePass(
+                    sourceBitmap = sourceBitmap,
+                    env = env,
+                    session = session,
+                    spec = candSpec,
+                    targetW = candW,
+                    targetH = candH,
+                    normMode = normMode,
+                    model = model
+                )
+                if (attempt.isSuccess) {
+                    val ok = attempt.getOrThrow()
+                    return ok.copy(resolvedDynamicDims = candW to candH)
+                }
             }
-        } finally {
-            inputTensors.values.forEach { runCatching { it.close() } }
+        }
+
+        if (isOom) {
+            throw OutOfMemoryError(primaryFailure.message)
+        }
+        throw IllegalStateException(formatFriendlyOnnxError(primaryFailure, model), primaryFailure)
+    }
+
+    private fun tryRunSinglePass(
+        sourceBitmap: Bitmap,
+        env: OrtEnvironment,
+        session: OrtSession,
+        spec: InputLayoutSpec,
+        targetW: Int,
+        targetH: Int,
+        normMode: OnnxNormalizationMode,
+        model: OnnxModelMetadata
+    ): Result<SegmentationRunOutcome> {
+        return try {
+            val inputTensors = buildInputTensors(sourceBitmap, env, session, spec, targetW, targetH, normMode)
+            try {
+                session.run(inputTensors).use { outputs ->
+                    val (rawFloats, outW, outH) = extractBestMaskTensor(outputs, targetW, targetH)
+                    val processed = postProcessMaskValues(rawFloats, outW, outH, model)
+                    val quality = computeMatteQualityScore(processed, outW, outH)
+                    Result.success(
+                        SegmentationRunOutcome(
+                            matte = MattePrediction(alpha = processed, width = outW, height = outH),
+                            qualityScore = quality,
+                            usedWidth = targetW,
+                            usedHeight = targetH
+                        )
+                    )
+                }
+            } finally {
+                inputTensors.values.forEach { runCatching { it.close() } }
+            }
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) throw t
+            if (t is OutOfMemoryError) {
+                runCatching { System.gc() }
+            }
+            Result.failure(t)
+        }
+    }
+
+    private fun buildAdaptiveCandidateAttempts(
+        inputSpec: InputLayoutSpec,
+        failedW: Int,
+        failedH: Int,
+        isOom: Boolean,
+        errorMessage: String?
+    ): List<Triple<Int, Int, Boolean>> {
+        val list = mutableListOf<Triple<Int, Int, Boolean>>()
+        val baseNhwc = inputSpec.isNhwc
+
+        fun addDim(w: Int, h: Int, nhwc: Boolean = baseNhwc) {
+            if (w == failedW && h == failedH && nhwc == baseNhwc) return
+            val count = w.toLong() * h.toLong()
+            if (count !in 1L..16_000_000L) return
+            val entry = Triple(w, h, nhwc)
+            if (entry !in list) list.add(entry)
+        }
+
+        if (isOom) {
+            val failedPixels = failedW.toLong() * failedH.toLong()
+            for (d in listOf(512, 384, 320, 256)) {
+                if (d.toLong() * d.toLong() < failedPixels) {
+                    addDim(d, d)
+                }
+            }
+            return list
+        }
+
+        // Prioritize 1024x1024 & 512x512 for Swin/BiRefNet/Transformer models (e.g. Reshape 121 windows),
+        // then common fixed export dimensions.
+        val msg = errorMessage.orEmpty()
+        if (msg.contains("121") || msg.contains("484") || msg.contains("1024")) {
+            addDim(1024, 1024)
+            addDim(512, 512)
+        }
+        for (d in listOf(1024, 512, 768, 384, 320, 640, 256, 224)) {
+            addDim(d, d)
+        }
+
+        // If layout channels were also dynamic (-1), try flipped NCHW/NHWC on core sizes
+        val hasDynamicChannels = inputSpec.shape.size == 4 && inputSpec.shape[1] <= 0L && inputSpec.shape[3] <= 0L
+        if (hasDynamicChannels) {
+            for (d in listOf(1024, 512, 320)) {
+                addDim(d, d, !baseNhwc)
+            }
+        }
+        return list
+    }
+
+    private fun isShapeOrDimensionException(t: Throwable): Boolean {
+        val msg = generateSequence(t) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+            .lowercase()
+        return msg.contains("reshape") ||
+            msg.contains("shape") ||
+            msg.contains("dimension") ||
+            msg.contains("broadcast") ||
+            msg.contains("concat") ||
+            msg.contains("slice") ||
+            msg.contains("split") ||
+            msg.contains("gather") ||
+            msg.contains("matmul") ||
+            msg.contains("invalid_argument") ||
+            msg.contains("ort_runtime_exception") ||
+            msg.contains("got:")
+    }
+
+    fun formatFriendlyOnnxError(t: Throwable, model: OnnxModelMetadata): String {
+        val raw = t.message.orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            lower.contains("no such file") || lower.contains("external data") || lower.contains("open file") ->
+                "Missing external weights for '${model.displayName}'. Import the .onnx file together with its .onnx.data file or .zip bundle."
+            lower.contains("reshape") || lower.contains("dimension") || lower.contains("got:") ->
+                "'${model.displayName}' rejected input tensor shape (${model.inputSpecSummary}). Check model compatibility or .zip weights."
+            lower.contains("opset") || lower.contains("not_implemented") || lower.contains("unsupported") ->
+                "'${model.displayName}' uses an ONNX operator not supported by this mobile runtime."
+            lower.contains("memory") || t is OutOfMemoryError ->
+                "Not enough free RAM on device to run '${model.displayName}' (${model.formattedSize})."
+            raw.length > 180 ->
+                "Could not run '${model.displayName}': ${raw.substringAfter("message:").trim().take(120)}"
+            raw.isNotBlank() -> raw
+            else -> "Could not run '${model.displayName}'. Please check the imported ONNX file."
         }
     }
 
@@ -584,42 +887,36 @@ object DynamicOnnxEngine {
             val pixels = IntArray(count)
             resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
 
-            val shape = if (primarySpec.isNhwc) {
-                longArrayOf(1L, targetH.toLong(), targetW.toLong(), 3L)
+            val chCount = primarySpec.channels.coerceIn(1, 4)
+            val shape = if (primarySpec.is3D) {
+                if (primarySpec.isNhwc) {
+                    longArrayOf(targetH.toLong(), targetW.toLong(), chCount.toLong())
+                } else {
+                    longArrayOf(chCount.toLong(), targetH.toLong(), targetW.toLong())
+                }
             } else {
-                longArrayOf(1L, 3L, targetH.toLong(), targetW.toLong())
+                if (primarySpec.isNhwc) {
+                    longArrayOf(1L, targetH.toLong(), targetW.toLong(), chCount.toLong())
+                } else {
+                    longArrayOf(1L, chCount.toLong(), targetH.toLong(), targetW.toLong())
+                }
             }
 
             val primaryTensor = when (primarySpec.javaType) {
                 OnnxJavaType.UINT8 -> {
-                    val buf = ByteBuffer.allocateDirect(3 * count).order(ByteOrder.nativeOrder())
-                    if (primarySpec.isNhwc) {
-                        for (i in 0 until count) {
-                            val p = pixels[i]
-                            val a = Color.alpha(p)
-                            buf.put((if (a == 0) 255 else Color.red(p)).toByte())
-                            buf.put((if (a == 0) 255 else Color.green(p)).toByte())
-                            buf.put((if (a == 0) 255 else Color.blue(p)).toByte())
-                        }
-                    } else {
-                        for (c in 0..2) {
-                            for (i in 0 until count) {
-                                val p = pixels[i]
-                                val a = Color.alpha(p)
-                                val v = when (c) {
-                                    0 -> if (a == 0) 255 else Color.red(p)
-                                    1 -> if (a == 0) 255 else Color.green(p)
-                                    else -> if (a == 0) 255 else Color.blue(p)
-                                }
-                                buf.put(v.toByte())
-                            }
-                        }
-                    }
+                    val buf = ByteBuffer.allocateDirect(chCount * count).order(ByteOrder.nativeOrder())
+                    fillUint8ImageBuffer(buf, pixels, count, primarySpec.isNhwc, chCount)
                     buf.rewind()
                     OnnxTensor.createTensor(env, buf, shape, OnnxJavaType.UINT8)
                 }
+                OnnxJavaType.INT8 -> {
+                    val buf = ByteBuffer.allocateDirect(chCount * count).order(ByteOrder.nativeOrder())
+                    fillInt8ImageBuffer(buf, pixels, count, primarySpec.isNhwc, chCount)
+                    buf.rewind()
+                    OnnxTensor.createTensor(env, buf, shape, OnnxJavaType.INT8)
+                }
                 OnnxJavaType.FLOAT16 -> {
-                    val floats = buildNormalizedFloatArray(pixels, count, primarySpec.isNhwc, normMode)
+                    val floats = buildNormalizedFloatArray(pixels, count, primarySpec.isNhwc, normMode, chCount)
                     val buf = ByteBuffer.allocateDirect(floats.size * 2).order(ByteOrder.nativeOrder())
                     for (f in floats) {
                         buf.putShort(floatToFloat16(f))
@@ -627,10 +924,14 @@ object DynamicOnnxEngine {
                     buf.rewind()
                     OnnxTensor.createTensor(env, buf, shape, OnnxJavaType.FLOAT16)
                 }
+                OnnxJavaType.DOUBLE -> {
+                    val floats = buildNormalizedFloatArray(pixels, count, primarySpec.isNhwc, normMode, chCount)
+                    val doubles = DoubleArray(floats.size) { floats[it].toDouble() }
+                    OnnxTensor.createTensor(env, DoubleBuffer.wrap(doubles), shape)
+                }
                 else -> {
-                    val floats = buildNormalizedFloatArray(pixels, count, primarySpec.isNhwc, normMode)
-                    val fb = FloatBuffer.wrap(floats)
-                    OnnxTensor.createTensor(env, fb, shape)
+                    val floats = buildNormalizedFloatArray(pixels, count, primarySpec.isNhwc, normMode, chCount)
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(floats), shape)
                 }
             }
             result[primarySpec.inputName] = primaryTensor
@@ -638,14 +939,9 @@ object DynamicOnnxEngine {
             for ((name, nodeInfo) in session.inputInfo) {
                 if (name == primarySpec.inputName) continue
                 val tInfo = nodeInfo.info as? TensorInfo ?: continue
-                val auxShape = tInfo.shape.map { if (it <= 0L) 1L else it }.toLongArray()
-                val auxLenLong = auxShape.fold(1L) { acc, d -> (acc * d).coerceAtMost(MAX_OUTPUT_TENSOR_ELEMENTS) }
-                if (auxLenLong !in 1L..8_000_000L) continue
-                val auxArr = FloatArray(auxLenLong.toInt())
-                if (name.lowercase().contains("downsample")) {
-                    auxArr[0] = 0.25f
+                createAuxInputTensor(env, name, tInfo, targetW, targetH)?.let { tensor ->
+                    result[name] = tensor
                 }
-                result[name] = OnnxTensor.createTensor(env, FloatBuffer.wrap(auxArr), auxShape)
             }
             return result
         } finally {
@@ -655,13 +951,171 @@ object DynamicOnnxEngine {
         }
     }
 
+    private fun createAuxInputTensor(
+        env: OrtEnvironment,
+        name: String,
+        tInfo: TensorInfo,
+        targetW: Int,
+        targetH: Int
+    ): OnnxTensor? {
+        val auxShape = tInfo.shape.map { if (it <= 0L) 1L else it }.toLongArray()
+        val auxLenLong = auxShape.fold(1L) { acc, d -> (acc * d).coerceAtMost(MAX_OUTPUT_TENSOR_ELEMENTS) }
+        if (auxLenLong !in 1L..8_000_000L) return null
+        val len = auxLenLong.toInt()
+        val lname = name.lowercase()
+        val isDownsample = lname.contains("downsample")
+        val isSizeTensor = (lname.contains("size") || lname.contains("dim") || lname.contains("shape")) && len >= 2
+
+        return when (tInfo.type) {
+            OnnxJavaType.INT64 -> {
+                val arr = LongArray(len)
+                if (isSizeTensor) {
+                    arr[0] = targetH.toLong()
+                    arr[1] = targetW.toLong()
+                }
+                OnnxTensor.createTensor(env, LongBuffer.wrap(arr), auxShape)
+            }
+            OnnxJavaType.INT32 -> {
+                val arr = IntArray(len)
+                if (isSizeTensor) {
+                    arr[0] = targetH
+                    arr[1] = targetW
+                }
+                OnnxTensor.createTensor(env, IntBuffer.wrap(arr), auxShape)
+            }
+            OnnxJavaType.FLOAT16 -> {
+                val buf = ByteBuffer.allocateDirect(len * 2).order(ByteOrder.nativeOrder())
+                for (i in 0 until len) {
+                    val v = when {
+                        isDownsample && i == 0 -> 0.25f
+                        isSizeTensor && i == 0 -> targetH.toFloat()
+                        isSizeTensor && i == 1 -> targetW.toFloat()
+                        else -> 0f
+                    }
+                    buf.putShort(floatToFloat16(v))
+                }
+                buf.rewind()
+                OnnxTensor.createTensor(env, buf, auxShape, OnnxJavaType.FLOAT16)
+            }
+            OnnxJavaType.UINT8, OnnxJavaType.BOOL -> {
+                val buf = ByteBuffer.allocateDirect(len).order(ByteOrder.nativeOrder())
+                for (i in 0 until len) buf.put(0)
+                buf.rewind()
+                OnnxTensor.createTensor(env, buf, auxShape, tInfo.type)
+            }
+            OnnxJavaType.DOUBLE -> {
+                val arr = DoubleArray(len)
+                if (isDownsample) arr[0] = 0.25
+                if (isSizeTensor) {
+                    arr[0] = targetH.toDouble()
+                    arr[1] = targetW.toDouble()
+                }
+                OnnxTensor.createTensor(env, DoubleBuffer.wrap(arr), auxShape)
+            }
+            else -> {
+                val arr = FloatArray(len)
+                if (isDownsample) arr[0] = 0.25f
+                if (isSizeTensor) {
+                    arr[0] = targetH.toFloat()
+                    arr[1] = targetW.toFloat()
+                }
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(arr), auxShape)
+            }
+        }
+    }
+
+    private fun fillUint8ImageBuffer(
+        buf: ByteBuffer,
+        pixels: IntArray,
+        count: Int,
+        isNhwc: Boolean,
+        channels: Int
+    ) {
+        if (channels == 1) {
+            for (i in 0 until count) {
+                val p = pixels[i]
+                val a = Color.alpha(p)
+                val lum = if (a == 0) 255 else ((Color.red(p) * 77 + Color.green(p) * 150 + Color.blue(p) * 29) shr 8)
+                buf.put(lum.coerceIn(0, 255).toByte())
+            }
+            return
+        }
+        if (isNhwc) {
+            for (i in 0 until count) {
+                val p = pixels[i]
+                val a = Color.alpha(p)
+                buf.put((if (a == 0) 255 else Color.red(p)).toByte())
+                buf.put((if (a == 0) 255 else Color.green(p)).toByte())
+                buf.put((if (a == 0) 255 else Color.blue(p)).toByte())
+                if (channels == 4) buf.put(a.toByte())
+            }
+        } else {
+            for (c in 0 until channels) {
+                for (i in 0 until count) {
+                    val p = pixels[i]
+                    val a = Color.alpha(p)
+                    val v = when (c) {
+                        0 -> if (a == 0) 255 else Color.red(p)
+                        1 -> if (a == 0) 255 else Color.green(p)
+                        2 -> if (a == 0) 255 else Color.blue(p)
+                        else -> a
+                    }
+                    buf.put(v.toByte())
+                }
+            }
+        }
+    }
+
+    private fun fillInt8ImageBuffer(
+        buf: ByteBuffer,
+        pixels: IntArray,
+        count: Int,
+        isNhwc: Boolean,
+        channels: Int
+    ) {
+        if (channels == 1) {
+            for (i in 0 until count) {
+                val p = pixels[i]
+                val a = Color.alpha(p)
+                val lum = if (a == 0) 255 else ((Color.red(p) * 77 + Color.green(p) * 150 + Color.blue(p) * 29) shr 8)
+                buf.put((lum - 128).coerceIn(-128, 127).toByte())
+            }
+            return
+        }
+        if (isNhwc) {
+            for (i in 0 until count) {
+                val p = pixels[i]
+                val a = Color.alpha(p)
+                buf.put(((if (a == 0) 255 else Color.red(p)) - 128).toByte())
+                buf.put(((if (a == 0) 255 else Color.green(p)) - 128).toByte())
+                buf.put(((if (a == 0) 255 else Color.blue(p)) - 128).toByte())
+                if (channels == 4) buf.put((a - 128).toByte())
+            }
+        } else {
+            for (c in 0 until channels) {
+                for (i in 0 until count) {
+                    val p = pixels[i]
+                    val a = Color.alpha(p)
+                    val v = when (c) {
+                        0 -> if (a == 0) 255 else Color.red(p)
+                        1 -> if (a == 0) 255 else Color.green(p)
+                        2 -> if (a == 0) 255 else Color.blue(p)
+                        else -> a
+                    }
+                    buf.put((v - 128).toByte())
+                }
+            }
+        }
+    }
+
     fun buildNormalizedFloatArray(
         pixels: IntArray,
         count: Int,
         isNhwc: Boolean,
-        normMode: OnnxNormalizationMode
+        normMode: OnnxNormalizationMode,
+        channels: Int = 3
     ): FloatArray {
-        val out = FloatArray(3 * count)
+        val out = FloatArray(channels * count)
 
         fun normChannel(v: Float, ch: Int): Float = when (normMode) {
             OnnxNormalizationMode.MINUS_ONE_TO_ONE -> (v / 127.5f) - 1f
@@ -673,9 +1127,20 @@ object DynamicOnnxEngine {
                 when (ch) {
                     0 -> (f - 0.485f) / 0.229f
                     1 -> (f - 0.456f) / 0.224f
-                    else -> (f - 0.406f) / 0.225f
+                    2 -> (f - 0.406f) / 0.225f
+                    else -> f
                 }
             }
+        }
+
+        if (channels == 1) {
+            for (i in 0 until count) {
+                val p = pixels[i]
+                val a = Color.alpha(p)
+                val lum = if (a == 0) 255f else (0.299f * Color.red(p) + 0.587f * Color.green(p) + 0.114f * Color.blue(p))
+                out[i] = normChannel(lum, 0)
+            }
+            return out
         }
 
         if (isNhwc) {
@@ -685,14 +1150,18 @@ object DynamicOnnxEngine {
                 val r = if (a == 0) 255f else Color.red(p).toFloat()
                 val g = if (a == 0) 255f else Color.green(p).toFloat()
                 val b = if (a == 0) 255f else Color.blue(p).toFloat()
-                val base = i * 3
+                val base = i * channels
                 out[base] = normChannel(r, 0)
                 out[base + 1] = normChannel(g, 1)
                 out[base + 2] = normChannel(b, 2)
+                if (channels == 4) {
+                    out[base + 3] = a / 255f
+                }
             }
         } else {
             val gOffset = count
             val bOffset = count * 2
+            val aOffset = count * 3
             for (i in 0 until count) {
                 val p = pixels[i]
                 val a = Color.alpha(p)
@@ -702,6 +1171,9 @@ object DynamicOnnxEngine {
                 out[i] = normChannel(r, 0)
                 out[gOffset + i] = normChannel(g, 1)
                 out[bOffset + i] = normChannel(b, 2)
+                if (channels == 4) {
+                    out[aOffset + i] = a / 255f
+                }
             }
         }
         return out
@@ -736,10 +1208,12 @@ object DynamicOnnxEngine {
                 score += 95
             } else if (shape.size == 3 && shape[1] == fallbackH.toLong() && shape[2] == fallbackW.toLong()) {
                 score += 90
-            } else if (shape.size == 4 && (shape[1] == 1L || shape[1] == 2L)) {
+            } else if (shape.size == 4 && (shape[1] == 1L || shape[1] == 2L || shape[3] == 1L || shape[3] == 2L)) {
                 score += 60
             } else if (shape.size == 2 || shape.size == 3) {
                 score += 30
+            } else if (shape.size == 4 && (shape[1] == 3L || shape[3] == 3L)) {
+                score += 15
             }
             if (score > bestScore) {
                 bestScore = score
@@ -767,15 +1241,53 @@ object DynamicOnnxEngine {
                 }
                 Triple(fg, w, h)
             }
+            shape.size == 4 && shape[3] == 2L -> {
+                val h = shape[1].toInt().coerceAtLeast(1)
+                val w = shape[2].toInt().coerceAtLeast(1)
+                val count = minOf(w * h, raw.size / 2)
+                val fg = FloatArray(count)
+                for (i in 0 until count) {
+                    val bgLogit = raw[i * 2]
+                    val fgLogit = raw[i * 2 + 1]
+                    val maxL = maxOf(bgLogit, fgLogit)
+                    val eb = exp((bgLogit - maxL).toDouble())
+                    val ef = exp((fgLogit - maxL).toDouble())
+                    fg[i] = (ef / (eb + ef)).toFloat()
+                }
+                Triple(fg, w, h)
+            }
             shape.size == 4 && shape[3] == 1L -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
                 val w = shape[2].toInt().coerceAtLeast(1)
                 Triple(raw, w, h)
             }
+            shape.size == 4 && shape[1] == 3L -> {
+                val h = shape[2].toInt().coerceAtLeast(1)
+                val w = shape[3].toInt().coerceAtLeast(1)
+                val count = minOf(w * h, raw.size / 3)
+                val avg = FloatArray(count) { i -> (raw[i] + raw[count + i] + raw[count * 2 + i]) / 3f }
+                Triple(avg, w, h)
+            }
+            shape.size == 4 && shape[3] == 3L -> {
+                val h = shape[1].toInt().coerceAtLeast(1)
+                val w = shape[2].toInt().coerceAtLeast(1)
+                val count = minOf(w * h, raw.size / 3)
+                val avg = FloatArray(count) { i -> (raw[i * 3] + raw[i * 3 + 1] + raw[i * 3 + 2]) / 3f }
+                Triple(avg, w, h)
+            }
             shape.size == 4 -> {
                 val h = shape[2].toInt().coerceAtLeast(1)
                 val w = shape[3].toInt().coerceAtLeast(1)
                 Triple(raw, w, h)
+            }
+            shape.size == 3 && (shape[2] == 1L || shape[2] == 3L || shape[2] == 4L) && shape[0] > 4L -> {
+                val h = shape[0].toInt().coerceAtLeast(1)
+                val w = shape[1].toInt().coerceAtLeast(1)
+                val ch = shape[2].toInt()
+                val out = FloatArray(minOf(w * h, raw.size / ch)) { i ->
+                    if (ch == 1) raw[i] else raw[i * ch]
+                }
+                Triple(out, w, h)
             }
             shape.size == 3 -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
@@ -887,6 +1399,56 @@ object DynamicOnnxEngine {
                 val out = FloatArray(n)
                 for (i in 0 until n) {
                     out[i] = (bb.get().toInt() and 0xFF) / 255f
+                }
+                out
+            }
+            OnnxJavaType.INT8 -> {
+                val bb = tensor.byteBuffer
+                bb.rewind()
+                val n = minOf(total, bb.remaining())
+                val out = FloatArray(n)
+                for (i in 0 until n) {
+                    out[i] = ((bb.get().toInt() + 128) / 255f).coerceIn(0f, 1f)
+                }
+                out
+            }
+            OnnxJavaType.BOOL -> {
+                val bb = tensor.byteBuffer
+                bb.rewind()
+                val n = minOf(total, bb.remaining())
+                val out = FloatArray(n)
+                for (i in 0 until n) {
+                    out[i] = if (bb.get().toInt() != 0) 1f else 0f
+                }
+                out
+            }
+            OnnxJavaType.INT32 -> {
+                val ib = tensor.intBuffer
+                ib.rewind()
+                val n = minOf(total, ib.remaining())
+                val out = FloatArray(n)
+                for (i in 0 until n) {
+                    out[i] = ib.get().toFloat()
+                }
+                out
+            }
+            OnnxJavaType.INT64 -> {
+                val lb = tensor.longBuffer
+                lb.rewind()
+                val n = minOf(total, lb.remaining())
+                val out = FloatArray(n)
+                for (i in 0 until n) {
+                    out[i] = lb.get().toFloat()
+                }
+                out
+            }
+            OnnxJavaType.DOUBLE -> {
+                val db = tensor.doubleBuffer
+                db.rewind()
+                val n = minOf(total, db.remaining())
+                val out = FloatArray(n)
+                for (i in 0 until n) {
+                    out[i] = db.get().toFloat()
                 }
                 out
             }
