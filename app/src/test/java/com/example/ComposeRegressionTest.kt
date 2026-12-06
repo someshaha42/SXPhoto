@@ -706,13 +706,42 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("outline_mode_card_outline").assertIsDisplayed()
         composeRule.onNodeWithTag("outline_mode_card_background").assertIsDisplayed()
 
-        // Open universal Top Bar Crop on TextLayer -> works directly
+        // Open Top Bar Crop on TextLayer -> launches standalone full-screen checkerboard Crop Workspace (NOT on-canvas crop)
         composeRule.onNodeWithTag("top_tool_crop").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("interactive_crop_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("layer_crop_workspace_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("interactive_crop_overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("crop_corner_tl").assertExists()
+        composeRule.onNodeWithTag("crop_corner_br").assertExists()
+        composeRule.onNodeWithTag("crop_edge_right").assertExists()
+        composeRule.onNodeWithTag("crop_reset_button").assertIsDisplayed()
+
+        // Drag right edge inward and commit with the top-right check icon
+        composeRule.onNodeWithTag("crop_edge_right").performTouchInput {
+            down(center)
+            moveBy(Offset(-60f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("crop_done_button").performClick()
         composeRule.waitForIdle()
+
+        assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
         assertEquals(textId, vm.document.value.selectedLayerId)
+        val committedLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId)!!
+        assertTrue("Crop commit must update liveCrop.right (< 0.99)", committedLayer.liveCrop.right < 0.99f)
+
+        // Re-open Crop -> Reset then Cancel discards uncommitted reset
+        composeRule.onNodeWithTag("top_tool_crop").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("layer_crop_workspace_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("crop_reset_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("crop_cancel_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
+        val afterCancelLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId)!!
+        assertTrue("Cancel must preserve committed liveCrop.right (< 0.99)", afterCancelLayer.liveCrop.right < 0.99f)
     }
 
     @Test
@@ -2803,13 +2832,19 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("top_tool_crop").performClick()
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.CROP, vm.activeToolDrawer.value)
-        composeRule.onNodeWithTag("crop_toggle_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("layer_crop_workspace_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("crop_reset_button").assertIsDisplayed()
+        assertTrue(
+            "Drawing layer must seed crop frame around opaque stroke bounds",
+            !vm.layerCropState.value.initialFrameNorm.isFull()
+        )
 
-        // Deleting drawing layer while Crop mode is active removes it cleanly and clears selection
+        // Deleting drawing layer while Crop workspace is active removes it cleanly and exits Crop workspace
         composeRule.runOnUiThread { vm.deleteLayer(drawingLayer.id) }
         composeRule.waitForIdle()
         assertTrue(StudioViewModel.findLayerRecursive(vm.document.value.layers, drawingLayer.id) == null)
-        composeRule.onNodeWithText("Select a Photo, Text, or Group layer to Crop").assertIsDisplayed()
+        assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
+        composeRule.onNodeWithTag("layer_crop_workspace_overlay").assertDoesNotExist()
 
         drawFile.delete()
     }

@@ -175,7 +175,6 @@ import com.example.ui.ToolDrawerTab
 import com.example.ui.components.AdjustToolPanel
 import com.example.ui.components.BgRemoveToolPanel
 import com.example.ui.components.ColorToolPanel
-import com.example.ui.components.CropToolPanel
 import com.example.ui.components.DrawBottomWorkspace
 import com.example.ui.components.DrawerDragCloseHandle
 import com.example.ui.components.EditorCanvasViewport
@@ -186,6 +185,7 @@ import com.example.ui.components.FilterToolPanel
 import com.example.ui.components.FloatingEyedropperOverlay
 import com.example.ui.components.FontBrowserToolPanel
 import com.example.ui.components.FormatToolPanel
+import com.example.ui.components.LayerCropWorkspaceOverlay
 import com.example.ui.components.LayersSideDrawer
 import com.example.ui.components.MyProjectsSideDrawer
 import com.example.ui.components.OutlineToolPanel
@@ -278,6 +278,8 @@ fun EditorScreen(
     val eraserState by viewModel.eraserState.collectAsStateWithLifecycle()
     val eraserTargetBitmap by viewModel.eraserTargetBitmap.collectAsStateWithLifecycle()
     val eraserMaskBitmap by viewModel.eraserMaskBitmap.collectAsStateWithLifecycle()
+    val layerCropState by viewModel.layerCropState.collectAsStateWithLifecycle()
+    val layerCropBitmap by viewModel.layerCropBitmap.collectAsStateWithLifecycle()
 
     var showTopAddMenu by remember { mutableStateOf(false) }
     var inspectingSavedItem by remember { mutableStateOf<SavedMediaItem?>(null) }
@@ -338,6 +340,9 @@ fun EditorScreen(
             }
             activeToolDrawer == ToolDrawerTab.ERASER -> {
                 viewModel.cancelEraserWorkspace()
+            }
+            activeToolDrawer == ToolDrawerTab.CROP -> {
+                viewModel.cancelCropWorkspace()
             }
             activeToolDrawer != ToolDrawerTab.NONE -> {
                 viewModel.closeToolDrawer()
@@ -444,7 +449,6 @@ fun EditorScreen(
                     else -> listOf("dock_photo", "dock_text_plus", "dock_draw")
                 }.count { it !in settings.hiddenTabIds }
                 val isTopTabDrawerOpen = activeToolDrawer == ToolDrawerTab.REMOVE ||
-                    activeToolDrawer == ToolDrawerTab.CROP ||
                     activeToolDrawer == ToolDrawerTab.POSITION
                 val isDrawModeActive = activeToolDrawer == ToolDrawerTab.DRAW
                 val hideBottomDockArea = isTopTabDrawerOpen || isDrawModeActive
@@ -593,7 +597,7 @@ fun EditorScreen(
                                         highlighted = activeToolDrawer == ToolDrawerTab.CROP,
                                         highlightColor = StudioAmber,
                                         tag = "top_tool_crop",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.CROP) }
+                                        onClick = { viewModel.openCropWorkspace(density = density.density) }
                                     )
                                 )
                                 add(
@@ -683,7 +687,7 @@ fun EditorScreen(
                                 imageBitmaps = imageBitmaps,
                                 fontRenderEngine = viewModel.fontRenderEngine,
                                 isZoomMode = isZoomMode,
-                                isCropMode = activeToolDrawer == ToolDrawerTab.CROP,
+                                isCropMode = false,
                                 isStretchMode = activeToolDrawer == ToolDrawerTab.STRETCH,
                                 isPositionMode = activeToolDrawer == ToolDrawerTab.POSITION,
                                 isEditingFillMedia = isEditingFillMedia,
@@ -852,7 +856,8 @@ fun EditorScreen(
                             activeToolDrawer != ToolDrawerTab.LINE_SPACING &&
                             activeToolDrawer != ToolDrawerTab.REMOVE &&
                             activeToolDrawer != ToolDrawerTab.DRAW &&
-                            activeToolDrawer != ToolDrawerTab.ERASER
+                            activeToolDrawer != ToolDrawerTab.ERASER &&
+                            activeToolDrawer != ToolDrawerTab.CROP
                         ) {
                             val dockedShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
                             CollapsibleBottomDrawerSurface(
@@ -874,14 +879,6 @@ fun EditorScreen(
                                             .padding(top = 2.dp, bottom = 8.dp)
                                     ) {
                                     when (activeToolDrawer) {
-                                        ToolDrawerTab.CROP -> {
-                                            CropToolPanel(
-                                                selectedLayer = selectedLayer,
-                                                onResetCrop = { viewModel.resetSelectedLayerCrop() },
-                                                onDone = { viewModel.closeToolDrawer() },
-                                                onToggleCropEnabled = { viewModel.toggleSelectedLayerCropEnabled(it) }
-                                            )
-                                        }
                                         ToolDrawerTab.COLOR -> {
                                             ColorToolPanel(
                                                 selectedLayer = selectedLayer,
@@ -1061,6 +1058,7 @@ fun EditorScreen(
                                         ToolDrawerTab.REMOVE,
                                         ToolDrawerTab.DRAW,
                                         ToolDrawerTab.ERASER,
+                                        ToolDrawerTab.CROP,
                                         ToolDrawerTab.NONE -> Unit
                                     }
                                 }
@@ -1430,7 +1428,11 @@ fun EditorScreen(
                 )
 
                 // Movable Floating Layers Button in Top-Right Canvas Corner
-                if (!isDrawModeActive && activeToolDrawer != ToolDrawerTab.ERASER && !showLayersDrawer) {
+                if (!isDrawModeActive &&
+                    activeToolDrawer != ToolDrawerTab.ERASER &&
+                    activeToolDrawer != ToolDrawerTab.CROP &&
+                    !showLayersDrawer
+                ) {
                     val margin10Px = with(density) { 10.dp.toPx() }
                     val fallbackBtnPx = with(density) { 52.dp.toPx() }
                     val lW = if (layersBtnSize.width > 0) layersBtnSize.width.toFloat() else fallbackBtnPx
@@ -1709,6 +1711,15 @@ fun EditorScreen(
                 onStrokeMove = { mx, my, r -> viewModel.onEraserStrokeMove(mx, my, r) },
                 onStrokeEnd = { viewModel.onEraserStrokeEnd() },
                 onStrokeCancel = { viewModel.cancelActiveEraserStroke() }
+            )
+        }
+
+        if (activeToolDrawer == ToolDrawerTab.CROP) {
+            LayerCropWorkspaceOverlay(
+                state = layerCropState,
+                targetBitmap = layerCropBitmap,
+                onCancel = { viewModel.cancelCropWorkspace() },
+                onDone = { croppedRect -> viewModel.commitCropWorkspace(croppedRect) }
             )
         }
     }
