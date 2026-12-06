@@ -1,0 +1,81 @@
+# PixelForge Protected UI File Manifest
+# All files below are locked to the verified Kotlin + Jetpack Compose
+# (Glassmorphism + Neumorphic + Minimalist) UI baseline.
+
+# Entry Activity & Compose Screens
+app/src/main/java/com/example/MainActivity.kt
+app/src/main/java/com/example/ui/StudioViewModel.kt
+app/src/main/java/com/example/ui/screens/EditorScreen.kt
+app/src/main/java/com/example/ui/screens/HomeScreen.kt
+app/src/main/java/com/example/ui/screens/SavedMediaScreen.kt
+
+# Compose Theme & Glassmorphism/Neumorphic/Minimalist Style System
+app/src/main/java/com/example/ui/theme/Color.kt
+app/src/main/java/com/example/ui/theme/StyleSystem.kt
+app/src/main/java/com/example/ui/theme/Theme.kt
+app/src/main/java/com/example/ui/theme/Type.kt
+app/src/main/java/com/example/ui/theme/UiResourceLoader.kt
+
+# Compose UI Components
+app/src/main/java/com/example/ui/components/BackgroundSettingsPanel.kt
+app/src/main/java/com/example/ui/components/CanvasSettingsPanel.kt
+app/src/main/java/com/example/ui/components/CornerPinAnd3DPanels.kt
+app/src/main/java/com/example/ui/components/EditorCanvas.kt
+app/src/main/java/com/example/ui/components/EditorColorAndFontPanels.kt
+app/src/main/java/com/example/ui/components/EditorToolPanels.kt
+app/src/main/java/com/example/ui/components/FilterToolPanel.kt
+app/src/main/java/com/example/ui/components/FloatingEyedropperOverlay.kt
+app/src/main/java/com/example/ui/components/FloatingPanelContainer.kt
+app/src/main/java/com/example/ui/components/FontLibrarySheet.kt
+app/src/main/java/com/example/ui/components/FormatToolPanel.kt
+app/src/main/java/com/example/ui/components/OutlineToolPanel.kt
+app/src/main/java/com/example/ui/components/PendingPhotoCropOverlay.kt
+app/src/main/java/com/example/ui/components/PixelLabPanels.kt
+app/src/main/java/com/example/ui/components/SettingsDialog.kt
+
+# Bundled Font Resources
+app/src/main/res/font/bebas_neue.ttf
+app/src/main/res/font/caveat.ttf
+app/src/main/res/font/dancing_script.ttf
+app/src/main/res/font/jetbrains_mono.ttf
+app/src/main/res/font/lobster.ttf
+app/src/main/res/font/noto_sans.ttf
+app/src/main/res/font/oswald.ttf
+app/src/main/res/font/pacifico.ttf
+app/src/main/res/font/permanent_marker.ttf
+app/src/main/res/font/playfair_display.ttf
+app/src/main/res/font/roboto.ttf
+
+# Protected Drawables & Adaptive Launcher Icons
+app/src/main/res/drawable/ic_3d_rotate.png
+app/src/main/res/drawable/ic_3d_scale.png
+app/src/main/res/drawable/ic_3d_skew.png
+app/src/main/res/drawable/ic_launcher_background.xml
+app/src/main/res/drawable/ic_launcher_foreground.xml
+app/src/main/res/drawable/pixelforge_icon_fg_1795171983027.jpg
+app/src/main/res/drawable-xhdpi/tv_banner.png
+app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+app/src/main/res/mipmap-hdpi/ic_launcher.png
+app/src/main/res/mipmap-hdpi/ic_launcher_round.png
+app/src/main/res/mipmap-mdpi/ic_launcher.png
+app/src/main/res/mipmap-mdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xhdpi/ic_launcher.png
+app/src/main/res/mipmap-xhdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+
+# Minimal Required Android Config XML
+app/src/main/AndroidManifest.xml
+app/src/main/res/values/strings.xml
+
+# UI Protection Governance & Validation Scripts
+AGENTS.md
+protection/protected-ui-files.txt
+protection/ui-baseline.commit
+protection/ui-baseline.sha256
+scripts/validate-ui.sh
+.github/workflows/ui-protection.yml
+app/src/main/java/com/example/ui/components/InfiniteSlider.kt

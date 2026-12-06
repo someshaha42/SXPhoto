@@ -1,0 +1,6 @@
+{
+  "name": "PixelForge",
+  "description": "Offline PixelLab-inspired photo editor with custom aspect ratio & pixel dimensions, RGBA8888 transparency, background & color adjustments, layer management, and advanced font/color-emoji engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
