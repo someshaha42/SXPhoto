@@ -40,22 +40,28 @@ jobs:
           HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
           HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_KEYSTORE_B64" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
-            echo "ERROR: Missing required GitHub Actions signing secrets."
-            echo "Configure RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD in Repository Secrets."
+          MISSING=()
+          [ "$HAS_KEYSTORE_B64" = "true" ] || MISSING+=("RELEASE_KEYSTORE_BASE64")
+          [ "$HAS_STORE_PASS" = "true" ] || MISSING+=("RELEASE_STORE_PASSWORD")
+          [ "$HAS_KEY_PASS" = "true" ] || MISSING+=("RELEASE_KEY_PASSWORD")
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required GitHub Actions Repository Secrets: ${MISSING[*]}"
+            echo "Go to GitHub Repo -> Settings -> Secrets and variables -> Actions -> New repository secret"
+            echo "Required secrets: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD"
             echo "Refusing to generate a new keystore or fall back to debug.keystore."
             exit 1
           fi
+          echo "All required release signing secrets are present."
 
       - name: Restore permanent release keystore to runner temp
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           KEYSTORE_TMP="${{ runner.temp }}/my-upload-key.jks"
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_TMP"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_TMP"
           chmod 600 "$KEYSTORE_TMP"
           if [ ! -s "$KEYSTORE_TMP" ]; then
-            echo "ERROR: Decoded release keystore is empty."
+            echo "ERROR: Decoded release keystore is empty or invalid base64."
             exit 1
           fi
           echo "KEYSTORE_PATH=$KEYSTORE_TMP" >> "$GITHUB_ENV"

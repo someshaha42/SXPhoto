@@ -54,7 +54,9 @@ debug.keystore
 *.keystore
 *.p12
 *.bks
+*.b64
 signing/release-signing.properties
+signing/*.local.txt
 signing/backups/
 .env
 

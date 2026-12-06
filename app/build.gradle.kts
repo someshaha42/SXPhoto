@@ -411,6 +411,8 @@ abstract class VerifyReleaseApkSignatureTask : DefaultTask() {
             lower.endsWith(".keystore") ||
             lower.endsWith(".p12") ||
             lower.endsWith(".bks") ||
+            lower.endsWith(".b64") ||
+            lower.endsWith(".local.txt") ||
             lower.contains("release-signing.properties") ||
             lower.contains("my-upload-key")
         }
