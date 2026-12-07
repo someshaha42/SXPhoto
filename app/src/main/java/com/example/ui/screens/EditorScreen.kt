@@ -351,7 +351,7 @@ fun EditorScreen(
             isZoomMode -> {
                 viewModel.setZoomMode(false)
             }
-            document.selectedLayerId != null -> {
+            document.selectedLayerId != null || document.effectiveSelectionOrder.isNotEmpty() -> {
                 viewModel.selectLayer(null)
             }
             else -> {
@@ -713,26 +713,41 @@ fun EditorScreen(
                                 onDuplicateLayer = { viewModel.duplicateLayer(it) },
                                 onFlipHorizontalLayer = { viewModel.flipLayerHorizontal(it) },
                                 onTransformLayer = { id, dx, dy, sc, rot, sx, sy ->
-                                    viewModel.transformLayerTransient(id, dx, dy, sc, rot, sx, sy)
+                                    val liveDoc = viewModel.document.value
+                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
+                                        viewModel.transformLayerTransient(id, dx, dy, sc, rot, sx, sy)
+                                    }
                                 },
                                 onPinchZoomAnchored = { id, sc, fxNorm, fyNorm, panDx, panDy ->
-                                    viewModel.transformLayerPinchZoomAnchoredTransient(
-                                        layerId = id,
-                                        scaleFactor = sc,
-                                        focalRelCanvasXNorm = fxNorm,
-                                        focalRelCanvasYNorm = fyNorm,
-                                        panDxNorm = panDx,
-                                        panDyNorm = panDy
-                                    )
+                                    val liveDoc = viewModel.document.value
+                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
+                                        viewModel.transformLayerPinchZoomAnchoredTransient(
+                                            layerId = id,
+                                            scaleFactor = sc,
+                                            focalRelCanvasXNorm = fxNorm,
+                                            focalRelCanvasYNorm = fyNorm,
+                                            panDxNorm = panDx,
+                                            panDyNorm = panDy
+                                        )
+                                    }
                                 },
                                 onAnchoredStretch = { id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy ->
-                                    viewModel.transformLayerAnchoredStretch(id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy)
+                                    val liveDoc = viewModel.document.value
+                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
+                                        viewModel.transformLayerAnchoredStretch(id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy)
+                                    }
                                 },
                                 onTextWidthReflow = { id, signX, sdx, bw, cw, ch ->
-                                    viewModel.updateSelectedTextWrapWidthTransient(id, signX, sdx, bw, cw, ch)
+                                    val liveDoc = viewModel.document.value
+                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
+                                        viewModel.updateSelectedTextWrapWidthTransient(id, signX, sdx, bw, cw, ch)
+                                    }
                                 },
                                 onTextLetterSpacingDrag = { id, deltaEm ->
-                                    viewModel.updateTextLetterSpacingTransient(id, deltaEm)
+                                    val liveDoc = viewModel.document.value
+                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
+                                        viewModel.updateTextLetterSpacingTransient(id, deltaEm)
+                                    }
                                 },
                                 onTransformFillMedia = { dx, dy, sc, rot, fxRatio, fyRatio ->
                                     viewModel.transformSelectedLayerFillMediaTransient(dx, dy, sc, rot, fxRatio, fyRatio)

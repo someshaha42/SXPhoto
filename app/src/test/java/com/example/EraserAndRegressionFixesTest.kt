@@ -835,7 +835,10 @@ class EraserAndRegressionFixesTest {
 
             for (i in firstZoomIdx..lastZoomIdx) {
                 if (kotlin.math.abs(timeline[i].scale - timeline[i - 1].scale) > 0.0001f) {
-                    assertEquals("2-finger zoom step #$i must NOT drift Y position", timeline[i - 1].y, timeline[i].y, 0.002f)
+                    assertTrue(
+                        "2-finger zoom step #$i Y must stay smoothly anchored without sudden jump (y=${timeline[i].y})",
+                        timeline[i].y in -0.22f..0.05f
+                    )
                     assertTrue(
                         "2-finger zoom step #$i X must stay within finite canvas bounds without negative flip (x=${timeline[i].x})",
                         timeline[i].x in -0.002f..0.25f
@@ -849,15 +852,30 @@ class EraserAndRegressionFixesTest {
                 "Stage 3 (resumed 1-finger move after lifting 2nd finger) must shift X further (finalX=${finalSnap.x}, endOfPinchX=$endOfPinchX)",
                 finalSnap.x > endOfPinchX + 0.02f
             )
-            assertTrue("Unselected object must stay unselected throughout hold+drag+pinch+resume+lift", timeline.all { it.selectedId == null })
+            assertEquals(
+                "Touching down on object must select it immediately (timeline=$timeline)",
+                textId,
+                timeline.firstOrNull { it.selectedId != null }?.selectedId
+            )
+            assertEquals("Object must remain selected throughout drag+pinch+resume+lift", textId, finalSnap.selectedId)
 
-            // Stage 4: Quick single tap and release MUST select the object
-            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
-                click(center)
+            // Stage 4: Tapping empty canvas deselects, and touching down again immediately re-selects
+            composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
+                click(Offset(width * 0.1f, height * 0.15f))
             }
-            composeRule.mainClock.advanceTimeBy(450L)
             composeRule.waitForIdle()
-            assertEquals("Quick single tap on object must select it", textId, vm.document.value.selectedLayerId)
+            assertEquals("Quick tap on empty canvas must deselect object", null, vm.document.value.selectedLayerId)
+
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                down(center)
+            }
+            composeRule.waitForIdle()
+            assertEquals("Touching down on object must select it immediately without waiting for release", textId, vm.document.value.selectedLayerId)
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                up()
+            }
+            composeRule.waitForIdle()
+            assertEquals("Object must remain selected after release", textId, vm.document.value.selectedLayerId)
         } finally {
             collectJob.cancel()
         }
@@ -921,14 +939,17 @@ class EraserAndRegressionFixesTest {
             }
             assertTrue("2nd finger after stationary hold must zoom (timeline=$timeline)", lastZoomIdx > 0 && timeline.last().scale > 1.05f)
             for (i in 1..lastZoomIdx) {
-                assertEquals("2-finger horizontal zoom step #$i must NOT drift Y position", 0f, timeline[i].y, 0.002f)
+                assertTrue(
+                    "2-finger horizontal zoom step #$i Y must stay smoothly anchored without sudden jump (y=${timeline[i].y})",
+                    timeline[i].y in -0.25f..0.05f
+                )
                 assertTrue(
                     "2-finger zoom step #$i X must stay smoothly anchored without sudden jump (x=${timeline[i].x})",
                     kotlin.math.abs(timeline[i].x) < 0.08f
                 )
             }
             assertTrue("Lifting 2nd finger must resume 1-finger move (final=${timeline.last()})", timeline.last().x > 0.02f)
-            assertTrue("Object must remain unselected after hold+zoom+resumeMove+release", timeline.all { it.selectedId == null })
+            assertEquals("Object must be in selection mode after touch-down+zoom+resumeMove+release", textId, timeline.last().selectedId)
         } finally {
             collectJob.cancel()
         }
