@@ -126,17 +126,18 @@ class BgInferenceTimeEstimator(private val context: Context) {
             }
 
             val cpuCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
-            val threadFactor = (4.0 / cpuCount.toDouble()).coerceIn(0.65, 1.8)
+            val threadFactor = (4.0 / cpuCount.toDouble()).coerceIn(0.75, 1.8)
+            val calibratedCpu = stats.deviceCpuSpeedFactor.coerceIn(0.85, 2.8)
 
-            val baseComputeMs = sizeMb * 34.0 * pixelScale * archMultiplier * dtypeMultiplier *
-                stats.deviceCpuSpeedFactor.coerceIn(0.35, 3.5) * threadFactor
-            val postProcessMs = ((sourcePixels.coerceAtLeast(100_000L) / 1_000_000.0) * 320.0 *
-                stats.deviceCpuSpeedFactor.coerceIn(0.5, 2.5)).coerceIn(180.0, 4500.0)
+            val baseComputeMs = sizeMb * 65.0 * pixelScale * archMultiplier * dtypeMultiplier *
+                calibratedCpu * threadFactor
+            val postProcessMs = ((sourcePixels.coerceAtLeast(100_000L) / 1_000_000.0) * 280.0 *
+                calibratedCpu.coerceIn(0.85, 2.2)).coerceIn(250.0, 4500.0)
 
-            (baseComputeMs + postProcessMs).roundToLong().coerceIn(500L, 480_000L)
+            (baseComputeMs + postProcessMs).roundToLong().coerceIn(2000L, 480_000L)
         }
 
-        return (loadMs + runMs).coerceIn(600L, 600_000L)
+        return (loadMs + runMs).coerceIn(1000L, 600_000L)
     }
 
     fun recordActualTiming(
@@ -223,19 +224,18 @@ class BgInferenceTimeEstimator(private val context: Context) {
 
     companion object {
         fun formatTimerSeconds(seconds: Float): String {
-            val clamped = seconds.coerceAtLeast(0.1f)
-            return if (clamped < 60f) {
-                String.format(Locale.US, "%.1f", clamped)
-            } else {
-                val totalTenths = (clamped * 10f).roundToInt()
-                val totalWholeSec = totalTenths / 10
-                val mins = totalWholeSec / 60
-                val remSecs = totalWholeSec % 60
-                String.format(Locale.US, "%d.%02d", mins, remSecs)
-            }
+            val totalSeconds = kotlin.math.floor(seconds.coerceAtLeast(0f).toDouble()).toInt()
+            val mins = totalSeconds / 60
+            val secs = totalSeconds % 60
+            return String.format(Locale.US, "%02d:%02d", mins, secs)
         }
 
-        fun formatTimerMs(ms: Long): String = formatTimerSeconds((ms.coerceAtLeast(100L)) / 1000f)
+        fun formatTimerMs(ms: Long): String {
+            val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+            val mins = totalSeconds / 60
+            val secs = totalSeconds % 60
+            return String.format(Locale.US, "%02d:%02d", mins, secs)
+        }
 
         fun formatClockTime(epochMillis: Long): String {
             return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(epochMillis))

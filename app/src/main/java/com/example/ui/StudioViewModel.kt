@@ -3930,18 +3930,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // =========================================================================
 
     fun onTopRemoveTabClicked() {
-        endTransformTransaction()
-        if (_isInlineTextEditing.value) {
-            if (_document.value.selectedLayerId == null && _draftText.value.isNotBlank()) {
-                confirmTextBox()
-            } else {
-                _isInlineTextEditing.value = false
-            }
+        if (_isRemovingBackground.value) {
+            _activeToolDrawer.value = ToolDrawerTab.REMOVE
+            return
         }
-        _isEditingFillMedia.value = false
-        _activeOutlineDetailMode.value = null
-        _activeToolDrawer.value = ToolDrawerTab.REMOVE
-        removeBackgroundFromSelectedObject(overrideModelId = null)
+        openToolDrawer(ToolDrawerTab.REMOVE)
+    }
+
+    fun cancelBgRemoval() {
+        bgRemovalJob?.cancel()
+        bgRemovalJob = null
+        _isRemovingBackground.value = false
+        _runningBgModelId.value = null
+        _bgRemovalProgress.value = null
+        _bgRemovalStatusText.value = "Processing cancelled"
+        _statusBanner.value = "Background removal cancelled"
     }
 
     fun selectBgRemovalModel(modelId: String) {
@@ -4010,6 +4013,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyOrProcessSelectedBgModel() {
+        if (_isRemovingBackground.value) {
+            cancelBgRemoval()
+            return
+        }
         val available = bgModelRepository.models.value
         val chosenId = _selectedBgModelId.value
         val targetModel = available.firstOrNull { it.id == chosenId } ?: available.firstOrNull()
@@ -4069,7 +4076,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             model = preChosenModel,
             isSessionWarm = isWarmSession,
             sourcePixels = estSourcePixels
-        )
+        ).coerceAtLeast(1000L)
 
         val job = viewModelScope.launch {
             _isRemovingBackground.value = true
@@ -4077,30 +4084,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (preChosenModel != null) {
                 _selectedBgModelId.value = preChosenModel.id
                 _runningBgModelId.value = preChosenModel.id
-                _bgRemovalStatusText.value = "Processing with ${preChosenModel.displayName}..."
+                _bgRemovalStatusText.value = "Processing..."
                 _bgRemovalProgress.value = BgRemovalProgressState(
                     modelId = preChosenModel.id,
                     startEpochMs = startEpochMs,
                     estimatedTotalMs = initialEstimatedTotalMs,
-                    elapsedMs = 100L
+                    elapsedMs = 0L
                 )
             }
             val tickerJob = if (preChosenModel != null) {
                 launch {
                     while (isActive) {
-                        delay(100L)
-                        val nowElapsed = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(100L)
+                        delay(250L)
+                        val nowElapsed = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(0L)
                         val prev = _bgRemovalProgress.value
                         if (prev != null && prev.modelId == preChosenModel.id) {
-                            val adjustedTotal = if (nowElapsed >= prev.estimatedTotalMs) {
-                                maxOf(prev.estimatedTotalMs, nowElapsed + 800L)
-                            } else {
-                                prev.estimatedTotalMs
-                            }
-                            _bgRemovalProgress.value = prev.copy(
-                                elapsedMs = nowElapsed,
-                                estimatedTotalMs = adjustedTotal
-                            )
+                            _bgRemovalProgress.value = prev.copy(elapsedMs = nowElapsed)
                         }
                     }
                 }
@@ -4109,7 +4108,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 val outcome = withContext(Dispatchers.Default) {
-                    val sourceBitmap = mediaManager.decodeFullResolutionBitmapWithExif(sourceUri)
+                    val sourceBitmap = try {
+                        mediaManager.decodeFullResolutionBitmapWithExif(sourceUri)
+                    } catch (_: OutOfMemoryError) {
+                        mediaManager.decodeRgba8888Bitmap(sourceUri, maxDimension = 2048)
+                    }
                         ?: _imageBitmaps.value[sourceUri]?.let {
                             if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null
                         }
@@ -4137,7 +4140,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                         )
                                         val prevProg = _bgRemovalProgress.value
                                         if (prevProg != null && prevProg.modelId == chosenModel.id) {
-                                            val refinedTotal = maxOf(coldMs + warmRunEstMs, prevProg.elapsedMs + 500L)
+                                            val refinedTotal = (coldMs + warmRunEstMs).coerceAtLeast(1000L)
                                             _bgRemovalProgress.value = prevProg.copy(estimatedTotalMs = refinedTotal)
                                         }
                                     }

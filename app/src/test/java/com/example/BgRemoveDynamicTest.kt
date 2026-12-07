@@ -176,12 +176,13 @@ class BgRemoveDynamicTest {
 
     @Test
     fun timerFormatterAndCalibratedEstimatorWorkAcrossTenthsAndMinutes() {
-        assertEquals("0.1", BgInferenceTimeEstimator.formatTimerSeconds(0.1f))
-        assertEquals("0.2", BgInferenceTimeEstimator.formatTimerSeconds(0.2f))
-        assertEquals("10.0", BgInferenceTimeEstimator.formatTimerSeconds(10.0f))
-        assertEquals("59.9", BgInferenceTimeEstimator.formatTimerSeconds(59.9f))
-        assertEquals("1.00", BgInferenceTimeEstimator.formatTimerSeconds(60.0f))
-        assertEquals("1.05", BgInferenceTimeEstimator.formatTimerSeconds(65.0f))
+        assertEquals("00:00", BgInferenceTimeEstimator.formatTimerSeconds(0.1f))
+        assertEquals("00:01", BgInferenceTimeEstimator.formatTimerSeconds(1.2f))
+        assertEquals("00:10", BgInferenceTimeEstimator.formatTimerSeconds(10.0f))
+        assertEquals("00:59", BgInferenceTimeEstimator.formatTimerSeconds(59.9f))
+        assertEquals("01:00", BgInferenceTimeEstimator.formatTimerSeconds(60.0f))
+        assertEquals("01:05", BgInferenceTimeEstimator.formatTimerSeconds(65.0f))
+        assertEquals("00:14", BgInferenceTimeEstimator.formatTimerMs(14_200L))
 
         val estimator = BgInferenceTimeEstimator(context)
         val model = OnnxModelMetadata(
@@ -218,12 +219,13 @@ class BgRemoveDynamicTest {
             modelId = model.id,
             startEpochMs = 1_700_000_000_000L,
             estimatedTotalMs = 14_200L,
-            elapsedMs = 300L
+            elapsedMs = 3_400L
         )
+        var cancelledClicked = false
 
         composeRule.setContent {
             PixelForgeTheme {
-                Box(modifier = Modifier.size(380.dp, 280.dp)) {
+                Box(modifier = Modifier.size(380.dp, 320.dp)) {
                     BgRemoveToolPanel(
                         models = listOf(model),
                         selectedModelId = model.id,
@@ -232,13 +234,13 @@ class BgRemoveDynamicTest {
                         isRemoving = true,
                         isImporting = false,
                         hasSelectedImage = true,
-                        statusText = "Processing with BiRefNet-tiny.onnx...",
+                        statusText = "Processing...",
                         qualityScore = null,
                         bgRemovalProgress = progress,
                         onImportClick = {},
                         onProcessOrApplyClick = {},
+                        onCancelClick = { cancelledClicked = true },
                         onSelectModel = {},
-                        onCycleNormalization = {},
                         onDeleteModel = {},
                         onOpenEraserClick = {}
                     )
@@ -249,16 +251,25 @@ class BgRemoveDynamicTest {
 
         composeRule.onNodeWithTag("bg_remove_model_list")
             .performScrollToNode(hasTestTag("bg_model_item_${model.id}"))
-        composeRule.onNodeWithTag("bg_model_running_timer_${model.id}", useUnmergedTree = true)
+        composeRule.onNodeWithTag("bg_model_running_start_${model.id}")
             .assertIsDisplayed()
-            .assertTextContains("Start 0.3 / End 14.2")
-        composeRule.onNodeWithTag("bg_model_running_clock_${model.id}", useUnmergedTree = true)
+            .assertTextContains("START")
+            .assertTextContains("00:03")
+        composeRule.onNodeWithTag("bg_model_running_end_${model.id}")
             .assertIsDisplayed()
-            .assertTextContains("Start ", substring = true)
-            .assertTextContains("End ", substring = true)
-        // Original model card name & size text lines inside the running card should be hidden/replaced
-        composeRule.onAllNodesWithText("BiRefNet-tiny.onnx").assertCountEquals(0)
+            .assertTextContains("END")
+            .assertTextContains("00:14")
+        composeRule.onAllNodesWithTag("bg_model_running_clock_${model.id}").assertCountEquals(0)
+        // Original model card name & size text lines anywhere in the panel must be hidden while processing
+        composeRule.onAllNodesWithText("BiRefNet-tiny.onnx", substring = true).assertCountEquals(0)
         composeRule.onAllNodesWithTag("bg_model_delete_${model.id}").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("bg_model_norm_${model.id}").assertCountEquals(0)
+
+        composeRule.onNodeWithTag("bg_remove_process_button")
+            .assertIsDisplayed()
+            .assertTextContains("Cancel")
+            .performClick()
+        assertTrue(cancelledClicked)
     }
 
     @Test
@@ -343,6 +354,7 @@ class BgRemoveDynamicTest {
         composeRule.onNodeWithTag("top_tool_remove").performClick()
         composeRule.waitForIdle()
 
+        assertFalse("Clicking Remove tab must NOT auto-start background removal", vm.isRemovingBackground.value)
         assertEquals(ToolDrawerTab.REMOVE, vm.activeToolDrawer.value)
         composeRule.onNodeWithTag("bottom_dock_area").assertDoesNotExist()
         composeRule.onNodeWithTag("bg_remove_options_panel").assertIsDisplayed()
@@ -351,7 +363,7 @@ class BgRemoveDynamicTest {
         composeRule.onNodeWithTag("bg_remove_empty_state").assertIsDisplayed()
         composeRule.onNodeWithText("Current: No ONNX model imported").assertIsDisplayed()
 
-        // Import a user ONNX remover model and verify it populates & selects cleanly
+        // Import a user ONNX remover model and verify it populates & selects cleanly without user norm-choice chip
         val tmpAnime = File(context.cacheDir, "isnet-anime.onnx").apply {
             writeBytes(buildMinimalOnnxModelProto("input", 1024L, 1024L))
         }
@@ -366,6 +378,7 @@ class BgRemoveDynamicTest {
             .performClick()
         composeRule.waitForIdle()
         assertEquals("imported:isnet-anime.onnx", vm.selectedBgModelId.value)
+        composeRule.onAllNodesWithTag("bg_model_norm_imported:isnet-anime.onnx").assertCountEquals(0)
 
         assertEquals(0, composeRule.onAllNodesWithTag("bg_remove_close_button").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("bg_remove_eraser_button").assertIsDisplayed()
@@ -376,6 +389,86 @@ class BgRemoveDynamicTest {
         composeRule.onNodeWithTag("bottom_dock_area").assertDoesNotExist()
 
         tmpAnime.delete()
+        photoFile.delete()
+    }
+
+    @Test
+    fun cancelDuringRemovalResetsStateAndKeepsEndTimerFixed(): Unit = runBlocking {
+        val vm = StudioViewModel(context as android.app.Application)
+        vm.createNewProject()
+
+        val customOnnx = File(context.cacheDir, "cancel_test_${System.nanoTime()}.onnx").apply {
+            writeBytes(buildMinimalOnnxModelProto("input", 512L, 512L))
+        }
+        vm.bgModelRepository.importFromUris(listOf(Uri.fromFile(customOnnx)))
+        val importedId = vm.bgModelRepository.models.value.first().id
+        vm.selectBgRemovalModel(importedId)
+
+        val photoFile = File(context.cacheDir, "cancel_layer_${System.nanoTime()}.png")
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(80, 120, 200))
+        }
+        FileOutputStream(photoFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val imgLayer = ImageLayer(
+            name = "Sample",
+            uriString = photoFile.absolutePath,
+            originalWidth = 64,
+            originalHeight = 64
+        )
+        val field = StudioViewModel::class.java.getDeclaredField("_document").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val docFlow = field.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.model.ProjectDocument>
+        docFlow.value = docFlow.value.copy(layers = listOf(imgLayer), selectedLayerId = imgLayer.id)
+
+        vm.bgInferenceTimeEstimator.recordActualTiming(
+            model = vm.bgModelRepository.models.value.first(),
+            coldLoadMs = 0L,
+            inferenceAndPostMs = 1000L
+        )
+
+        val enteredInference = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.backgroundRemover = object : com.example.bgremove.BackgroundRemover {
+            override suspend fun predictForegroundMatte(
+                sourceBitmap: Bitmap,
+                model: OnnxModelMetadata
+            ): com.example.bgremove.MattePrediction {
+                enteredInference.complete(Unit)
+                kotlinx.coroutines.delay(5000L)
+                return com.example.bgremove.MattePrediction(FloatArray(16) { 1f }, 4, 4)
+            }
+        }
+
+        vm.applyOrProcessSelectedBgModel()
+        kotlinx.coroutines.withTimeout(3000L) {
+            while (!enteredInference.isCompleted) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(25L)
+            }
+        }
+        assertTrue(vm.isRemovingBackground.value)
+        val initialEnd = vm.bgRemovalProgress.value?.estimatedTotalMs
+        assertTrue(initialEnd != null && initialEnd >= 1000L)
+
+        // Advance simulated main looper + wall clock past initialEnd (1000ms) and verify estimatedTotalMs remains fixed
+        repeat(6) {
+            Thread.sleep(220L)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(250L))
+        }
+        assertEquals(initialEnd, vm.bgRemovalProgress.value?.estimatedTotalMs)
+        assertTrue((vm.bgRemovalProgress.value?.elapsedMs ?: 0L) >= 1000L)
+
+        // Cancel cleanly resets running state
+        vm.cancelBgRemoval()
+        assertFalse(vm.isRemovingBackground.value)
+        assertNull(vm.runningBgModelId.value)
+        assertNull(vm.bgRemovalProgress.value)
+        assertEquals("Processing cancelled", vm.bgRemovalStatusText.value)
+
+        vm.bgModelRepository.deleteImportedModel(importedId)
+        customOnnx.delete()
         photoFile.delete()
     }
 

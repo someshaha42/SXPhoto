@@ -124,42 +124,55 @@ object DynamicOnnxEngine {
         ): IntArray {
             val count = targetW * targetH
             val pixels = acquirePixelBuffer(count)
-            val isArgb8888 = source.config == Bitmap.Config.ARGB_8888
-            val sameDims = source.width == targetW && source.height == targetH
-
-            if (sameDims && isArgb8888) {
-                source.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
-                return pixels
+            val isHardware = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                source.config == Bitmap.Config.HARDWARE
+            var softwareSource: Bitmap = source
+            var tempCopy: Bitmap? = null
+            if (isHardware) {
+                softwareSource = source.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: error("Failed to convert hardware bitmap for model input.")
+                tempCopy = softwareSource
             }
+            try {
+                val isArgb8888 = softwareSource.config == Bitmap.Config.ARGB_8888
+                val sameDims = softwareSource.width == targetW && softwareSource.height == targetH
 
-            var target = workBitmap
-            if (target == null || target.isRecycled || target.width != targetW || target.height != targetH) {
-                if (target != null && !target.isRecycled) {
+                if (sameDims && isArgb8888) {
+                    softwareSource.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+                    return pixels
+                }
+
+                var target = workBitmap
+                if (target == null || target.isRecycled || target.width != targetW || target.height != targetH) {
+                    if (target != null && !target.isRecycled) {
+                        target.recycle()
+                    }
+                    target = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    workBitmap = if (count <= 2_097_152) target else null
+                }
+
+                val canvas = Canvas(target)
+                if (channels == 4) {
+                    target.eraseColor(Color.TRANSPARENT)
+                } else {
+                    // Composite over pure white once in native Skia so transparent areas/non-ARGB configs
+                    // convert cleanly in a single pass with zero intermediate full-res bitmap copy.
+                    target.eraseColor(Color.WHITE)
+                }
+                canvas.drawBitmap(
+                    softwareSource,
+                    null,
+                    Rect(0, 0, targetW, targetH),
+                    resizePaint
+                )
+                target.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+                if (workBitmap !== target && !target.isRecycled) {
                     target.recycle()
                 }
-                target = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                workBitmap = if (count <= 2_097_152) target else null
+                return pixels
+            } finally {
+                tempCopy?.let { if (!it.isRecycled) it.recycle() }
             }
-
-            val canvas = Canvas(target)
-            if (channels == 4) {
-                target.eraseColor(Color.TRANSPARENT)
-            } else {
-                // Composite over pure white once in native Skia so transparent areas/non-ARGB configs
-                // convert cleanly in a single pass with zero intermediate full-res bitmap copy.
-                target.eraseColor(Color.WHITE)
-            }
-            canvas.drawBitmap(
-                source,
-                null,
-                Rect(0, 0, targetW, targetH),
-                resizePaint
-            )
-            target.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
-            if (workBitmap !== target && !target.isRecycled) {
-                target.recycle()
-            }
-            return pixels
         }
 
         @Synchronized
@@ -253,19 +266,24 @@ object DynamicOnnxEngine {
             )
         }
 
-        val parsed = runCatching { inspectOnnxProtobufStream(modelFile) }.getOrNull()
-        if (parsed == null || !parsed.sawGraphOrHeader) {
-            return ModelValidationResult(
-                isValid = false,
-                opsetVersion = model.opsetVersion,
-                missingExternalFiles = emptyList(),
-                operatorTypes = emptySet(),
-                errorMessage = "'${model.displayName}' is not a valid or readable ONNX protobuf model."
-            )
+        val parsed = if (model.opsetVersion > 0) {
+            null
+        } else {
+            runCatching { inspectOnnxProtobufStream(modelFile) }.getOrNull().also { res ->
+                if (res == null || !res.sawGraphOrHeader) {
+                    return ModelValidationResult(
+                        isValid = false,
+                        opsetVersion = model.opsetVersion,
+                        missingExternalFiles = emptyList(),
+                        operatorTypes = emptySet(),
+                        errorMessage = "'${model.displayName}' is not a valid or readable ONNX protobuf model."
+                    )
+                }
+            }
         }
 
         val parentDir = modelFile.parentFile
-        val extRefs = (parsed.externalDataFiles + model.externalDataFiles).distinct()
+        val extRefs = ((parsed?.externalDataFiles.orEmpty()) + model.externalDataFiles).distinct()
         val missing = mutableListOf<String>()
         if (parentDir != null) {
             for (rel in extRefs) {
@@ -280,21 +298,23 @@ object DynamicOnnxEngine {
                 }
             }
         }
+        val resolvedOpset = maxOf(parsed?.opsetVersion ?: 0, model.opsetVersion)
+        val resolvedOps = parsed?.operatorTypes?.toSet() ?: model.operatorTypes.toSet()
         if (missing.isNotEmpty()) {
             return ModelValidationResult(
                 isValid = false,
-                opsetVersion = parsed.opsetVersion,
+                opsetVersion = resolvedOpset,
                 missingExternalFiles = missing,
-                operatorTypes = parsed.operatorTypes.toSet(),
+                operatorTypes = resolvedOps,
                 errorMessage = "Missing external weight file(s) for '${model.displayName}': ${missing.take(3).joinToString(", ")}. Import the .onnx together with its .data/.onnx_data weights or .zip bundle."
             )
         }
 
         return ModelValidationResult(
             isValid = true,
-            opsetVersion = maxOf(parsed.opsetVersion, model.opsetVersion),
+            opsetVersion = resolvedOpset,
             missingExternalFiles = emptyList(),
-            operatorTypes = parsed.operatorTypes.toSet()
+            operatorTypes = resolvedOps
         )
     }
 
@@ -1067,21 +1087,19 @@ object DynamicOnnxEngine {
         if (model.inputWidth > 0 && model.inputHeight > 0) {
             return model.inputWidth to model.inputHeight
         }
-        val tightRam = availableMemoryBytes in 1L..(450L * 1024L * 1024L)
         val lower = model.fileName.lowercase()
         return when {
-            lower.contains("birefnet") || lower.contains("rmbg-2") || lower.contains("rmbg2") || lower.contains("rmbg_2") || lower.contains("swin") ->
-                if (tightRam) 512 to 512 else 1024 to 1024
-            lower.contains("isnet") || lower.contains("rmbg") ->
-                if (tightRam) 512 to 512 else 1024 to 1024
-            lower.contains("ben2") || lower.contains("ben_") ->
-                if (tightRam) 512 to 512 else 1024 to 1024
+            lower.contains("birefnet") ||
+                lower.contains("rmbg-2") ||
+                lower.contains("rmbg2") ||
+                lower.contains("rmbg_2") ||
+                lower.contains("swin") ||
+                lower.contains("isnet") ||
+                lower.contains("rmbg") ||
+                lower.contains("ben2") ||
+                lower.contains("ben_") -> 1024 to 1024
             lower.contains("u2net") || lower.contains("silueta") -> 320 to 320
-            else -> MatteCompositor.computeAlignedDimensions(
-                sourceW,
-                sourceH,
-                maxEdge = if (tightRam) 384 else 512
-            )
+            else -> 512 to 512
         }
     }
 
@@ -1151,21 +1169,26 @@ object DynamicOnnxEngine {
         }
 
         val primaryFailure = initialAttempt.exceptionOrNull()!!
-        if (primaryFailure is java.util.concurrent.CancellationException) throw primaryFailure
+        if (primaryFailure is java.util.concurrent.CancellationException || Thread.currentThread().isInterrupted) {
+            throw java.util.concurrent.CancellationException("Background removal cancelled.")
+        }
 
         val hasDynamicSpatialDims = inputSpec.fixedWidth <= 0 || inputSpec.fixedHeight <= 0
         val isOom = primaryFailure is OutOfMemoryError || primaryFailure.cause is OutOfMemoryError
         val isRecoverableShapeErr = isShapeOrDimensionException(primaryFailure)
 
-        if (hasDynamicSpatialDims && (isRecoverableShapeErr || isOom)) {
+        if (hasDynamicSpatialDims && isRecoverableShapeErr && !isOom) {
             val candidates = buildAdaptiveCandidateAttempts(
                 inputSpec = inputSpec,
                 failedW = initialW,
                 failedH = initialH,
-                isOom = isOom,
+                isOom = false,
                 errorMessage = primaryFailure.message
             )
             for ((candW, candH, candNhwc) in candidates) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw java.util.concurrent.CancellationException("Background removal cancelled.")
+                }
                 val candSpec = if (candNhwc == inputSpec.isNhwc) inputSpec else inputSpec.copy(isNhwc = candNhwc)
                 val attempt = tryRunSinglePass(
                     sourceBitmap = sourceBitmap,
@@ -1299,10 +1322,12 @@ object DynamicOnnxEngine {
         isOom: Boolean,
         errorMessage: String?
     ): List<Triple<Int, Int, Boolean>> {
+        if (isOom) return emptyList()
         val list = mutableListOf<Triple<Int, Int, Boolean>>()
         val baseNhwc = inputSpec.isNhwc
 
         fun addDim(w: Int, h: Int, nhwc: Boolean = baseNhwc) {
+            if (list.size >= 2) return
             if (w == failedW && h == failedH && nhwc == baseNhwc) return
             val count = w.toLong() * h.toLong()
             if (count !in 1L..16_000_000L) return
@@ -1310,32 +1335,17 @@ object DynamicOnnxEngine {
             if (entry !in list) list.add(entry)
         }
 
-        if (isOom) {
-            val failedPixels = failedW.toLong() * failedH.toLong()
-            for (d in listOf(512, 384, 320, 256)) {
-                if (d.toLong() * d.toLong() < failedPixels) {
-                    addDim(d, d)
-                }
-            }
-            return list
-        }
-
         val msg = errorMessage.orEmpty()
-        if (msg.contains("121") || msg.contains("484") || msg.contains("1024")) {
+        if (msg.contains("1024") || msg.contains("484")) {
             addDim(1024, 1024)
-            addDim(512, 512)
         }
-        for (d in listOf(1024, 512, 768, 384, 320, 640, 256, 224)) {
-            addDim(d, d)
+        if (msg.contains("320")) {
+            addDim(320, 320)
         }
-
-        val hasDynamicChannels = inputSpec.shape.size == 4 && inputSpec.shape[1] <= 0L && inputSpec.shape[3] <= 0L
-        if (hasDynamicChannels) {
-            for (d in listOf(1024, 512, 320)) {
-                addDim(d, d, !baseNhwc)
-            }
-        }
-        return list
+        addDim(1024, 1024)
+        addDim(512, 512)
+        addDim(320, 320)
+        return list.take(2)
     }
 
     private fun isShapeOrDimensionException(t: Throwable): Boolean {
@@ -1970,7 +1980,7 @@ object DynamicOnnxEngine {
             }
 
             if (shape.size == 4 && shape[1] == 1L && shape[2] == fallbackH.toLong() && shape[3] == fallbackW.toLong()) {
-                score += 110 + idx
+                score += 110 - idx.coerceAtMost(20)
             } else if (shape.size == 4 && shape[3] == 1L && shape[1] == fallbackH.toLong() && shape[2] == fallbackW.toLong()) {
                 score += 105
             } else if (shape.size == 3 && shape[1] == fallbackH.toLong() && shape[2] == fallbackW.toLong()) {

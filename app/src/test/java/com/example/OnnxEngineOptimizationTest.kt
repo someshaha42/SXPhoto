@@ -133,7 +133,7 @@ class OnnxEngineOptimizationTest {
         val normalDims = DynamicOnnxEngine.resolveTargetDimensions(1920, 1080, dynamicModel, 0, 0, availableMemoryBytes = 2L * 1024L * 1024L * 1024L)
         val tightDims = DynamicOnnxEngine.resolveTargetDimensions(1920, 1080, dynamicModel, 0, 0, availableMemoryBytes = 320L * 1024L * 1024L)
         assertEquals(1024 to 1024, normalDims)
-        assertEquals(512 to 512, tightDims)
+        assertEquals(1024 to 1024, tightDims)
     }
 
     @Test
@@ -197,8 +197,7 @@ class OnnxEngineOptimizationTest {
             availableProviders = providers,
             mem = ampleMem
         )
-        assertTrue(cnnOrder.contains(ExecutionBackend.CPU))
-        assertEquals(ExecutionBackend.XNNPACK, cnnOrder.first())
+        assertEquals(listOf(ExecutionBackend.CPU), cnnOrder)
 
         val transformerOrder = remover.selectCandidateBackends(
             model = transformerModel,
@@ -209,7 +208,7 @@ class OnnxEngineOptimizationTest {
             mem = ampleMem
         )
         assertFalse("NNAPI must be excluded on >180MB transformer ops", ExecutionBackend.NNAPI in transformerOrder)
-        assertTrue(ExecutionBackend.CPU in transformerOrder)
+        assertEquals(listOf(ExecutionBackend.CPU), transformerOrder)
 
         val lowMemOrder = remover.selectCandidateBackends(
             model = cnnModel,

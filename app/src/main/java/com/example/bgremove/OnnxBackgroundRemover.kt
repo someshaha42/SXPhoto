@@ -142,60 +142,10 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         availableProviders: Set<OrtProvider>,
         mem: DeviceMemoryAssessment
     ): List<ExecutionBackend> {
-        val benchKey = modelBenchKey(model)
-        val blocked = incompatibleBackends[benchKey].orEmpty()
-        val hasFixedSpatialDims = model.inputWidth > 0 && model.inputHeight > 0
-        val hasNnapiUnsupportedOps = operatorTypes.any { op ->
-            op in NNAPI_UNFRIENDLY_OPS
-        }
-
-        val compatible = mutableListOf<ExecutionBackend>()
-        // XNNPACK excels on FP32/INT8 Conv/Resize segmentation graphs when memory isn't tight
-        if (OrtProvider.XNNPACK in availableProviders &&
-            ExecutionBackend.XNNPACK !in blocked &&
-            footprintBytes < 512L * 1024L * 1024L &&
-            !model.isFloat16 &&
-            !mem.isLowMemory
-        ) {
-            compatible.add(ExecutionBackend.XNNPACK)
-        }
-
-        // NNAPI only on Android 9+, smaller static-shape CNNs without transformer/grid ops, with fallback enabled
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            OrtProvider.NNAPI in availableProviders &&
-            ExecutionBackend.NNAPI !in blocked &&
-            hasFixedSpatialDims &&
-            footprintBytes in 1L..(180L * 1024L * 1024L) &&
-            (opsetVersion == 0 || opsetVersion in 9..19) &&
-            !hasNnapiUnsupportedOps &&
-            !mem.isLowMemory
-        ) {
-            compatible.add(ExecutionBackend.NNAPI)
-        }
-
-        // CPU is always available as universal baseline and safe fallback
-        compatible.add(ExecutionBackend.CPU)
-
-        // Respect explicit preference or benchmark winner
-        val preferredEnum = ExecutionBackend.entries.firstOrNull {
-            it.label.equals(model.preferredProvider, ignoreCase = true)
-        }
-        if (preferredEnum != null && preferredEnum in compatible) {
-            return listOf(preferredEnum) + compatible.filter { it != preferredEnum }
-        }
-
-        val timings = backendTimings[benchKey]
-        if (timings != null && timings.isNotEmpty()) {
-            // If another compatible backend hasn't been benchmarked yet, try it next once if CPU/XNNPACK is slow (>250ms)
-            val bestEntry = timings.filterKeys { it in compatible }.minByOrNull { it.value }
-            val untried = compatible.firstOrNull { it !in timings.keys && it != ExecutionBackend.NNAPI }
-            if (untried != null && bestEntry != null && bestEntry.value > 250L) {
-                return listOf(untried, bestEntry.key) + compatible.filter { it != untried && it != bestEntry.key }
-            }
-            return compatible.sortedBy { timings[it] ?: Long.MAX_VALUE }
-        }
-
-        return compatible
+        // Use standard ONNX Runtime CPU Execution Provider with ARM64 MLAS kernels.
+        // NNAPI and XNNPACK delegation can trigger unrecoverable native crashes or graph-partition
+        // slowdowns on diverse user-imported models (BiRefNet, RMBG, ISNet, dynamic shapes).
+        return listOf(ExecutionBackend.CPU)
     }
 
     private fun getOrCreateSessionForBackend(
@@ -258,9 +208,9 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         mem: DeviceMemoryAssessment
     ): OrtSession.SessionOptions.OptLevel {
         return when {
-            footprintBytes >= 512L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.NO_OPT
-            mem.isLowMemory || mem.availableBytes < 512L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.NO_OPT
-            footprintBytes >= 128L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
+            footprintBytes >= 768L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.NO_OPT
+            mem.isLowMemory -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
+            footprintBytes >= 256L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
             else -> OrtSession.SessionOptions.OptLevel.ALL_OPT
         }
     }
@@ -272,9 +222,8 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         footprintBytes: Long,
         mem: DeviceMemoryAssessment
     ): OrtSession {
-        val isLarge = footprintBytes >= 128L * 1024L * 1024L
-        val isHuge = footprintBytes >= 512L * 1024L * 1024L
-        val tightRam = mem.isLowMemory || mem.availableBytes < 700L * 1024L * 1024L
+        val isHuge = footprintBytes >= 768L * 1024L * 1024L
+        val tightRam = mem.isLowMemory
         val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val initialOpt = chooseOptLevel(footprintBytes, mem)
 
@@ -289,34 +238,31 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 runCatching { setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL) }
                 setIntraOpNumThreads(threadBudget)
 
-                if (lowMem || isLarge) {
+                if (lowMem || isHuge) {
                     runCatching { setMemoryPatternOptimization(false) }
                     runCatching { setCPUArenaAllocator(false) }
                     runCatching { addConfigEntry("session.disable_prepacking", "1") }
                 } else {
+                    // Keep Arena Allocator, Memory Pattern Optimization, and prepacking active so
+                    // Conv/MatMul layers run at full native speed instead of malloc/free per tensor.
                     runCatching { setMemoryPatternOptimization(true) }
+                    runCatching { setCPUArenaAllocator(true) }
                 }
                 runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
 
                 when (backend) {
                     ExecutionBackend.XNNPACK -> {
-                        // ORT recommends disabling ORT intra-op spinning when delegating to XNNPACK pthreadpool
                         runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
                         addXnnpack(mapOf("intra_op_num_threads" to threadBudget.toString()))
                     }
                     ExecutionBackend.NNAPI -> {
-                        // Allow CPU fallback for unsupported ops rather than failing on CPU_DISABLED
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
                         } else {
                             addNnapi()
                         }
                     }
-                    ExecutionBackend.CPU -> {
-                        if (lowMem) {
-                            runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
-                        }
-                    }
+                    ExecutionBackend.CPU -> Unit
                 }
             }
             return try {
@@ -327,7 +273,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         }
 
         return try {
-            openWithOpt(initialOpt, isLarge || tightRam)
+            openWithOpt(initialOpt, isHuge || tightRam)
         } catch (primary: Throwable) {
             if (primary is OutOfMemoryError || primary.cause is OutOfMemoryError) {
                 throw primary
@@ -369,27 +315,30 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         coroutineContext.ensureActive()
 
         val rawMatte = runOutcome.matte
-        val maxOrigSide = maxOf(sourceBitmap.width, sourceBitmap.height).coerceAtLeast(1)
-        val workMax = maxOrigSide.coerceAtMost(768)
-        val scaleWork = workMax.toFloat() / maxOrigSide.toFloat()
-        val workW = (sourceBitmap.width * scaleWork).toInt().coerceIn(16, 768)
-        val workH = (sourceBitmap.height * scaleWork).toInt().coerceIn(16, 768)
-
         val tRefine0 = System.currentTimeMillis()
-        val resampled = MatteCompositor.upsampleAlphaMask(
-            alpha = rawMatte.alpha,
-            srcW = rawMatte.width,
-            srcH = rawMatte.height,
-            targetW = workW,
-            targetH = workH
-        )
-        val guidedAlpha = MatteCompositor.refineMatteWithImageGuidance(
-            sourceBitmap = sourceBitmap,
-            alpha = resampled,
-            width = workW,
-            height = workH
-        )
-        val finalMatte = MattePrediction(alpha = guidedAlpha, width = workW, height = workH)
+        val finalMatte = if (rawMatte.width >= 512 && rawMatte.height >= 512) {
+            rawMatte
+        } else {
+            val maxOrigSide = maxOf(sourceBitmap.width, sourceBitmap.height).coerceAtLeast(1)
+            val workMax = maxOrigSide.coerceAtMost(512)
+            val scaleWork = workMax.toFloat() / maxOrigSide.toFloat()
+            val workW = (sourceBitmap.width * scaleWork).toInt().coerceIn(16, 512)
+            val workH = (sourceBitmap.height * scaleWork).toInt().coerceIn(16, 512)
+            val resampled = MatteCompositor.upsampleAlphaMask(
+                alpha = rawMatte.alpha,
+                srcW = rawMatte.width,
+                srcH = rawMatte.height,
+                targetW = workW,
+                targetH = workH
+            )
+            val guidedAlpha = MatteCompositor.refineMatteWithImageGuidance(
+                sourceBitmap = sourceBitmap,
+                alpha = resampled,
+                width = workW,
+                height = workH
+            )
+            MattePrediction(alpha = guidedAlpha, width = workW, height = workH)
+        }
         val quality = DynamicOnnxEngine.computeMatteQualityScore(finalMatte.alpha, finalMatte.width, finalMatte.height)
         val refineMs = (System.currentTimeMillis() - tRefine0).coerceAtLeast(1L)
         val heapAfter = usedHeapBytes()
@@ -453,9 +402,15 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         for (backend in candidates) {
             coroutineContext.ensureActive()
             val runOptions = OrtSession.RunOptions()
+            val runOptionsLock = Any()
+            var runOptionsClosed = false
             val cancelRegistration = coroutineContext[Job]?.invokeOnCompletion { cause ->
                 if (cause != null) {
-                    runCatching { runOptions.setTerminate(true) }
+                    synchronized(runOptionsLock) {
+                        if (!runOptionsClosed) {
+                            runCatching { runOptions.setTerminate(true) }
+                        }
+                    }
                 }
             }
             try {
@@ -506,7 +461,10 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 throw t
             } finally {
                 cancelRegistration?.dispose()
-                runCatching { runOptions.close() }
+                synchronized(runOptionsLock) {
+                    runOptionsClosed = true
+                    runCatching { runOptions.close() }
+                }
             }
         }
 

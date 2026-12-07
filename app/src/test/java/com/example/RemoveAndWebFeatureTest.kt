@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -174,8 +175,11 @@ class RemoveAndWebFeatureTest {
 
         composeRule.onNodeWithTag("top_tool_remove").performClick()
         composeRule.waitForIdle()
+        assertFalse("Opening Remove tab must not auto-start background removal", vm.isRemovingBackground.value)
+        composeRule.onNodeWithTag("bg_remove_options_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("bg_remove_process_button").assertIsNotEnabled()
+        vm.applyOrProcessSelectedBgModel()
         assertEquals("Please select an image on the canvas first", vm.statusBanner.value)
-        composeRule.onNodeWithTag("remove_tool_panel").assertDoesNotExist()
 
         val textLayer = TextLayer(text = "Hello")
         vm.commitChangeDirectForTest { doc ->
@@ -186,15 +190,19 @@ class RemoveAndWebFeatureTest {
             )
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_tool_remove").performClick()
+        vm.applyOrProcessSelectedBgModel()
         composeRule.waitForIdle()
         assertEquals("Selected object is not an image. Please select an image layer.", vm.statusBanner.value)
 
+        vm.closeToolDrawer()
         vm.selectLayer(initialImageLayer.id)
         composeRule.waitForIdle()
         assertEquals(initialImageLayer.id, vm.document.value.selectedLayerId)
 
         composeRule.onNodeWithTag("top_tool_remove").performClick()
+        composeRule.waitForIdle()
+        assertFalse("Re-opening Remove tab must not auto-start background removal", vm.isRemovingBackground.value)
+        composeRule.onNodeWithTag("bg_remove_process_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             !vm.isRemovingBackground.value
@@ -202,7 +210,6 @@ class RemoveAndWebFeatureTest {
         composeRule.waitForIdle()
 
         assertEquals(importedId, capturedModelUsed?.id)
-        composeRule.onNodeWithTag("remove_tool_panel").assertDoesNotExist()
 
         val updatedLayer = vm.document.value.layers.first { it.id == initialImageLayer.id } as ImageLayer
         assertTrue(updatedLayer.uriString != initialImageLayer.uriString)
