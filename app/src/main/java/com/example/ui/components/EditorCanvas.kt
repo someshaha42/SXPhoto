@@ -2003,11 +2003,14 @@ private fun RenderCanvasLayerNode(
             }
 
             is ImageLayer -> {
-                val bmp = imageBitmaps[layer.uriString]
-                if (bmp != null) {
+                val bmp = imageBitmaps[layer.uriString]?.takeIf { !it.isRecycled }
+                val hasVectorDrawing = layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()
+                if (bmp != null || hasVectorDrawing) {
+                    val refW = (bmp?.width ?: layer.originalWidth).coerceAtLeast(1)
+                    val refH = (bmp?.height ?: layer.originalHeight).coerceAtLeast(1)
                     val cropNorm = layer.crop.normalized()
-                    val srcW = ((cropNorm.right - cropNorm.left) * bmp.width).roundToInt().coerceAtLeast(1)
-                    val srcH = ((cropNorm.bottom - cropNorm.top) * bmp.height).roundToInt().coerceAtLeast(1)
+                    val srcW = ((cropNorm.right - cropNorm.left) * refW).roundToInt().coerceAtLeast(1)
+                    val srcH = ((cropNorm.bottom - cropNorm.top) * refH).roundToInt().coerceAtLeast(1)
                     val imgRatio = srcW.toFloat() / srcH.toFloat()
                     val boxWpx = if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio
                     val boxHpx = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
@@ -2015,8 +2018,12 @@ private fun RenderCanvasLayerNode(
                         width = with(LocalDensity.current) { boxWpx.toDp() },
                         height = with(LocalDensity.current) { boxHpx.toDp() }
                     )
-                    val tightContentNorm = remember(bmp, cropNorm, layer.cropShape) {
-                        LayerEffectsHelper.computeTightOpaqueBoundsNorm(bmp, cropNorm, layer.cropShape)
+                    val tightContentNorm = remember(bmp, layer.vectorStrokes, cropNorm, layer.cropShape) {
+                        if (bmp != null) {
+                            LayerEffectsHelper.computeTightOpaqueBoundsNorm(bmp, cropNorm, layer.cropShape)
+                        } else {
+                            DrawEngine.computeTightVectorBoundsNorm(layer.vectorStrokes, cropNorm, layer.cropShape)
+                        }
                     }
                     val effectiveLiveCrop = layer.effectiveLiveCrop
                     val imgEffNorm = remember(tightContentNorm, effectiveLiveCrop, isBeingCropped, layer.flipHorizontal, layer.flipVertical) {
@@ -2048,6 +2055,9 @@ private fun RenderCanvasLayerNode(
                         val effectScale = (900f / maxOf(boxWpx, boxHpx).coerceAtLeast(1f)).coerceIn(0.6f, 2.5f)
                         val preparedPair = remember(
                             bmp,
+                            layer.vectorStrokes,
+                            refW,
+                            refH,
                             cropNorm,
                             layer.cropShape,
                             layer.adjustments,
@@ -2060,14 +2070,27 @@ private fun RenderCanvasLayerNode(
                             effectScale,
                             targetMaxDim
                         ) {
-                            val rawImg = buildPreparedImageBitmap(
-                                bmp = bmp,
-                                cropNorm = cropNorm,
-                                cropShape = layer.cropShape,
-                                adjustments = layer.adjustments,
-                                tintColorArgb = layer.tintColorArgb,
-                                maxDim = targetMaxDim
-                            )
+                            val rawImg = if (hasVectorDrawing) {
+                                buildPreparedVectorDrawingBitmap(
+                                    strokes = layer.vectorStrokes,
+                                    refW = refW,
+                                    refH = refH,
+                                    cropNorm = cropNorm,
+                                    cropShape = layer.cropShape,
+                                    adjustments = layer.adjustments,
+                                    tintColorArgb = layer.tintColorArgb,
+                                    maxDim = targetMaxDim
+                                )
+                            } else {
+                                buildPreparedImageBitmap(
+                                    bmp = bmp!!,
+                                    cropNorm = cropNorm,
+                                    cropShape = layer.cropShape,
+                                    adjustments = layer.adjustments,
+                                    tintColorArgb = layer.tintColorArgb,
+                                    maxDim = targetMaxDim
+                                )
+                            }
                             val eff = LayerEffectsHelper.applyFillAndOuterEffects(
                                 sourceBmp = rawImg,
                                 fillStyle = layer.fillStyle,
@@ -2357,59 +2380,82 @@ private fun RenderCanvasLayerNode(
                                         .fillMaxSize()
                                         .clip(if (layer.cropShape == ImageCropShape.CIRCLE) CircleShape else RectangleShape)
                                         .graphicsLayer {
-                                            compositingStrategy = if (layer.tintColorArgb != null) {
+                                            compositingStrategy = if (!hasVectorDrawing && layer.tintColorArgb != null) {
                                                 CompositingStrategy.Offscreen
                                             } else {
                                                 CompositingStrategy.Auto
                                             }
                                         }
                                 ) {
-                                    if (cropNorm.isFull()) {
-                                        val imageBmp = remember(bmp) { bmp.asImageBitmap() }
-                                        Image(
-                                            bitmap = imageBmp,
-                                            contentDescription = layer.name,
-                                            contentScale = ContentScale.Fit,
-                                            colorFilter = adjColorFilter,
-                                            filterQuality = FilterQuality.High,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        val imageBmp = remember(bmp) { bmp.asImageBitmap() }
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val srcOffset = IntOffset(
-                                                (cropNorm.left * bmp.width).roundToInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0)),
-                                                (cropNorm.top * bmp.height).roundToInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
-                                            )
-                                            drawImage(
-                                                image = imageBmp,
-                                                srcOffset = srcOffset,
-                                                srcSize = IntSize(
-                                                    srcW.coerceAtMost(bmp.width - srcOffset.x),
-                                                    srcH.coerceAtMost(bmp.height - srcOffset.y)
-                                                ),
-                                                dstOffset = IntOffset.Zero,
-                                                dstSize = IntSize(
-                                                    size.width.roundToInt().coerceAtLeast(1),
-                                                    size.height.roundToInt().coerceAtLeast(1)
-                                                ),
-                                                colorFilter = adjColorFilter,
-                                                filterQuality = FilterQuality.High
-                                            )
+                                    if (hasVectorDrawing) {
+                                        val androidColorMatrixFilter = remember(layer.adjustments) {
+                                            if (layer.adjustments.isIdentity()) null
+                                            else ColorMatrixColorFilter(MediaStorageManager.buildColorMatrix(layer.adjustments))
                                         }
-                                    }
-
-                                    layer.tintColorArgb?.let { tintLong ->
                                         Canvas(modifier = Modifier.fillMaxSize()) {
-                                            drawRect(
-                                                color = Color(tintLong.toInt()),
-                                                blendMode = BlendMode.SrcAtop
+                                            drawIntoCanvas { canvas ->
+                                                DrawEngine.renderVectorStrokesToCanvas(
+                                                    canvas = canvas.nativeCanvas,
+                                                    strokes = layer.vectorStrokes,
+                                                    dstRect = RectF(0f, 0f, size.width, size.height),
+                                                    cropNorm = cropNorm,
+                                                    cropShape = layer.cropShape,
+                                                    paintColorFilter = androidColorMatrixFilter,
+                                                    layerAlphaInt = 255,
+                                                    tintColorArgb = layer.tintColorArgb?.toInt(),
+                                                    vignette = layer.adjustments.vignette
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val safeBmp = bmp!!
+                                        if (cropNorm.isFull()) {
+                                            val imageBmp = remember(safeBmp) { safeBmp.asImageBitmap() }
+                                            Image(
+                                                bitmap = imageBmp,
+                                                contentDescription = layer.name,
+                                                contentScale = ContentScale.Fit,
+                                                colorFilter = adjColorFilter,
+                                                filterQuality = FilterQuality.High,
+                                                modifier = Modifier.fillMaxSize()
                                             )
+                                        } else {
+                                            val imageBmp = remember(safeBmp) { safeBmp.asImageBitmap() }
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val srcOffset = IntOffset(
+                                                    (cropNorm.left * safeBmp.width).roundToInt().coerceIn(0, (safeBmp.width - 1).coerceAtLeast(0)),
+                                                    (cropNorm.top * safeBmp.height).roundToInt().coerceIn(0, (safeBmp.height - 1).coerceAtLeast(0))
+                                                )
+                                                drawImage(
+                                                    image = imageBmp,
+                                                    srcOffset = srcOffset,
+                                                    srcSize = IntSize(
+                                                        srcW.coerceAtMost(safeBmp.width - srcOffset.x),
+                                                        srcH.coerceAtMost(safeBmp.height - srcOffset.y)
+                                                    ),
+                                                    dstOffset = IntOffset.Zero,
+                                                    dstSize = IntSize(
+                                                        size.width.roundToInt().coerceAtLeast(1),
+                                                        size.height.roundToInt().coerceAtLeast(1)
+                                                    ),
+                                                    colorFilter = adjColorFilter,
+                                                    filterQuality = FilterQuality.High
+                                                )
+                                            }
+                                        }
+
+                                        layer.tintColorArgb?.let { tintLong ->
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                drawRect(
+                                                    color = Color(tintLong.toInt()),
+                                                    blendMode = BlendMode.SrcAtop
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
-                                if (layer.adjustments.vignette > 0.01f) {
+                                if (!hasVectorDrawing && layer.adjustments.vignette > 0.01f) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val vAlpha = layer.adjustments.vignette.coerceIn(0f, 1f) * 0.8f
                                         drawRect(
@@ -2498,6 +2544,7 @@ private fun RenderCanvasLayerNode(
                                     silhouetteLocalRect = visSilhouetteRect,
                                     silhouetteKey = listOf(
                                         bmp,
+                                        layer.vectorStrokes,
                                         cropNorm,
                                         layer.cropShape,
                                         layer.flipHorizontal,
@@ -2515,20 +2562,30 @@ private fun RenderCanvasLayerNode(
                                             )
                                         }
                                         val dst = RectF(0f, 0f, boxWpx, boxHpx)
-                                        if (layer.cropShape == ImageCropShape.CIRCLE) {
-                                            val oval = android.graphics.Path().apply {
-                                                addOval(dst, android.graphics.Path.Direction.CW)
+                                        if (hasVectorDrawing) {
+                                            DrawEngine.renderVectorStrokesToCanvas(
+                                                canvas = nc,
+                                                strokes = layer.vectorStrokes,
+                                                dstRect = dst,
+                                                cropNorm = cropNorm,
+                                                cropShape = layer.cropShape
+                                            )
+                                        } else if (bmp != null) {
+                                            if (layer.cropShape == ImageCropShape.CIRCLE) {
+                                                val oval = android.graphics.Path().apply {
+                                                    addOval(dst, android.graphics.Path.Direction.CW)
+                                                }
+                                                nc.clipPath(oval)
                                             }
-                                            nc.clipPath(oval)
+                                            val srcRect = AndroidRect(
+                                                (cropNorm.left * bmp.width).roundToInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0)),
+                                                (cropNorm.top * bmp.height).roundToInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0)),
+                                                (cropNorm.right * bmp.width).roundToInt().coerceIn(1, bmp.width.coerceAtLeast(1)),
+                                                (cropNorm.bottom * bmp.height).roundToInt().coerceIn(1, bmp.height.coerceAtLeast(1))
+                                            )
+                                            val p = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+                                            nc.drawBitmap(bmp, srcRect, dst, p)
                                         }
-                                        val srcRect = AndroidRect(
-                                            (cropNorm.left * bmp.width).roundToInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0)),
-                                            (cropNorm.top * bmp.height).roundToInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0)),
-                                            (cropNorm.right * bmp.width).roundToInt().coerceIn(1, bmp.width.coerceAtLeast(1)),
-                                            (cropNorm.bottom * bmp.height).roundToInt().coerceIn(1, bmp.height.coerceAtLeast(1))
-                                        )
-                                        val p = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
-                                        nc.drawBitmap(bmp, srcRect, dst, p)
                                         nc.restore()
                                     }
                                 )
@@ -2628,15 +2685,19 @@ private fun RenderCanvasLayerNode(
                 val textOriginX = (canvasWpx - boxWpx) * 0.5f
                 val textOriginY = (canvasHpx - boxHpx) * 0.5f
 
-                val rawUniformZoom = (layer.scale * parentScale * canvasZoom).coerceIn(1f, 4f)
+                val rawUniformZoom = (layer.scale * parentScale * canvasZoom).coerceIn(1f, 16f)
                 val quantizedZoom = when {
                     rawUniformZoom <= 1.25f -> 1f
                     rawUniformZoom <= 1.85f -> 1.5f
                     rawUniformZoom <= 2.65f -> 2.25f
-                    rawUniformZoom <= 3.4f -> 3f
-                    else -> 4f
+                    rawUniformZoom <= 3.5f -> 3f
+                    rawUniformZoom <= 5.0f -> 4f
+                    rawUniformZoom <= 7.0f -> 6f
+                    rawUniformZoom <= 10.0f -> 8f
+                    rawUniformZoom <= 14.0f -> 12f
+                    else -> 16f
                 }
-                val renderScale = quantizedZoom.coerceIn(1f, (1536f / effPx.coerceAtLeast(1f)).coerceAtLeast(1f))
+                val renderScale = quantizedZoom.coerceIn(1f, (2048f / effPx.coerceAtLeast(1f)).coerceAtLeast(1f))
                 val useOffscreenText = !layer.transform3D.isIdentity() ||
                     layer.blendMode != LayerBlendMode.NORMAL ||
                     layer.fillStyle.hasFill() ||
@@ -3524,22 +3585,38 @@ private fun renderGroupChildToAndroidCanvas(
             }
         }
         is ImageLayer -> {
-            val bmp = imageBitmaps[layer.uriString]
-            if (bmp != null) {
+            val bmp = imageBitmaps[layer.uriString]?.takeIf { !it.isRecycled }
+            val hasVectorDrawing = layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()
+            if (bmp != null || hasVectorDrawing) {
+                val refW = (bmp?.width ?: layer.originalWidth).coerceAtLeast(1)
+                val refH = (bmp?.height ?: layer.originalHeight).coerceAtLeast(1)
                 val cropNorm = layer.crop.normalized()
-                val srcW = ((cropNorm.right - cropNorm.left) * bmp.width).roundToInt().coerceAtLeast(1)
-                val srcH = ((cropNorm.bottom - cropNorm.top) * bmp.height).roundToInt().coerceAtLeast(1)
+                val srcW = ((cropNorm.right - cropNorm.left) * refW).roundToInt().coerceAtLeast(1)
+                val srcH = ((cropNorm.bottom - cropNorm.top) * refH).roundToInt().coerceAtLeast(1)
                 val imgRatio = srcW.toFloat() / srcH.toFloat()
                 val drawW = if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio
                 val drawH = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
-                val prepared = buildPreparedImageBitmap(
-                    bmp = bmp,
-                    cropNorm = cropNorm,
-                    cropShape = layer.cropShape,
-                    adjustments = layer.adjustments,
-                    tintColorArgb = layer.tintColorArgb,
-                    maxDim = 640
-                )
+                val prepared = if (hasVectorDrawing) {
+                    buildPreparedVectorDrawingBitmap(
+                        strokes = layer.vectorStrokes,
+                        refW = refW,
+                        refH = refH,
+                        cropNorm = cropNorm,
+                        cropShape = layer.cropShape,
+                        adjustments = layer.adjustments,
+                        tintColorArgb = layer.tintColorArgb,
+                        maxDim = 640
+                    )
+                } else {
+                    buildPreparedImageBitmap(
+                        bmp = bmp!!,
+                        cropNorm = cropNorm,
+                        cropShape = layer.cropShape,
+                        adjustments = layer.adjustments,
+                        tintColorArgb = layer.tintColorArgb,
+                        maxDim = 640
+                    )
+                }
                 val fillMediaBmp = layer.fillStyle.fillMediaUri?.let { imageBitmaps[it] }
                 val eff = LayerEffectsHelper.applyFillAndOuterEffects(
                     sourceBmp = prepared,
@@ -3807,6 +3884,44 @@ private fun buildPreparedImageBitmap(
             )
         }
         c.drawRect(dst, vigPaint)
+    }
+    return out
+}
+
+private fun buildPreparedVectorDrawingBitmap(
+    strokes: List<com.example.draw.VectorDrawingStroke>,
+    refW: Int,
+    refH: Int,
+    cropNorm: ImageCropRect,
+    cropShape: ImageCropShape,
+    adjustments: com.example.model.ImageAdjustments,
+    tintColorArgb: Long?,
+    maxDim: Int = 900
+): Bitmap {
+    val cw = ((cropNorm.right - cropNorm.left) * refW).roundToInt().coerceAtLeast(1)
+    val ch = ((cropNorm.bottom - cropNorm.top) * refH).roundToInt().coerceAtLeast(1)
+    val scale = min(1f, maxDim.toFloat() / max(cw, ch).coerceAtLeast(1))
+    val outW = (cw * scale).roundToInt().coerceIn(16, maxDim)
+    val outH = (ch * scale).roundToInt().coerceIn(16, maxDim)
+    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val c = AndroidCanvas(out)
+    val dst = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
+    val matrixFilter = if (!adjustments.isIdentity()) {
+        ColorMatrixColorFilter(MediaStorageManager.buildColorMatrix(adjustments))
+    } else null
+    DrawEngine.renderVectorStrokesToCanvas(
+        canvas = c,
+        strokes = strokes,
+        dstRect = dst,
+        cropNorm = cropNorm,
+        cropShape = cropShape,
+        paintColorFilter = matrixFilter,
+        layerAlphaInt = 255,
+        tintColorArgb = tintColorArgb?.toInt(),
+        vignette = adjustments.vignette
+    )
+    if (adjustments.hasHslTargets()) {
+        HslColorProcessor.applyHslAdjustmentsIfNeeded(out, adjustments)
     }
     return out
 }

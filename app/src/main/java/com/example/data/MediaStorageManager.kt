@@ -22,6 +22,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.compat.NativePixelEngine
+import com.example.draw.DrawEngine
 import com.example.export.KotlinExportEngine
 import com.example.export.WorldRect
 import com.example.fonts.FontRenderEngine
@@ -416,6 +417,122 @@ class MediaStorageManager(private val context: Context) {
                 }
             }
             is ImageLayer -> {
+                if (layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()) {
+                    val isUltraHd = maxOf(targetWidth, targetHeight) >= 4000
+                    val cropNormInit = layer.crop.normalized()
+                    val refW = layer.originalWidth.coerceAtLeast(1)
+                    val refH = layer.originalHeight.coerceAtLeast(1)
+                    val rawCropW = ((cropNormInit.right - cropNormInit.left) * refW).roundToInt().coerceAtLeast(1)
+                    val rawCropH = ((cropNormInit.bottom - cropNormInit.top) * refH).roundToInt().coerceAtLeast(1)
+                    val baseUnitPx = min(targetWidth, targetHeight).toFloat()
+                    val imgRatio = rawCropW.toFloat() / rawCropH.toFloat()
+                    val drawW = if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio
+                    val drawH = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
+
+                    val vecFilter = if (!layer.adjustments.isIdentity()) {
+                        ColorMatrixColorFilter(buildColorMatrix(layer.adjustments))
+                    } else null
+                    val tintArgb = layer.tintColorArgb
+                    val requiresPrepared = !layer.transform3D.isIdentity() ||
+                        layer.blendMode != LayerBlendMode.NORMAL ||
+                        layer.fillStyle.hasFill() ||
+                        layer.effectStyle.hasEffects() ||
+                        !layer.eraseMaskUri.isNullOrBlank() ||
+                        layer.adjustments.hasHslTargets() ||
+                        layer.adjustments.sharpness > 0.01f
+
+                    if (!requiresPrepared) {
+                        val dst = android.graphics.RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f)
+                        if (!layer.effectiveLiveCrop.isFull()) {
+                            val lc = layer.effectiveLiveCrop.normalized()
+                            canvas.clipRect(
+                                dst.left + lc.left * dst.width(),
+                                dst.top + lc.top * dst.height(),
+                                dst.left + lc.right * dst.width(),
+                                dst.top + lc.bottom * dst.height()
+                            )
+                        }
+                        DrawEngine.renderVectorStrokesToCanvas(
+                            canvas = canvas,
+                            strokes = layer.vectorStrokes,
+                            dstRect = dst,
+                            cropNorm = cropNormInit,
+                            cropShape = layer.cropShape,
+                            paintColorFilter = vecFilter,
+                            layerAlphaInt = layerAlphaInt,
+                            tintColorArgb = tintArgb?.toInt(),
+                            vignette = layer.adjustments.vignette
+                        )
+                    } else {
+                        val maxPrep = if (isUltraHd) 2560f else 1440f
+                        val maxPrepInt = if (isUltraHd) 2560 else 1600
+                        val prepScale = min(1f, maxPrep / maxOf(drawW, drawH).coerceAtLeast(1f))
+                        val prepW = (drawW * prepScale).roundToInt().coerceIn(24, maxPrepInt)
+                        val prepH = (drawH * prepScale).roundToInt().coerceIn(24, maxPrepInt)
+                        val prepared = Bitmap.createBitmap(prepW, prepH, Bitmap.Config.ARGB_8888)
+                        val prepDst = android.graphics.RectF(0f, 0f, prepW.toFloat(), prepH.toFloat())
+                        DrawEngine.renderVectorStrokesToCanvas(
+                            canvas = Canvas(prepared),
+                            strokes = layer.vectorStrokes,
+                            dstRect = prepDst,
+                            cropNorm = cropNormInit,
+                            cropShape = layer.cropShape,
+                            paintColorFilter = vecFilter,
+                            layerAlphaInt = 255,
+                            tintColorArgb = tintArgb?.toInt(),
+                            vignette = layer.adjustments.vignette
+                        )
+                        val adjusted = if (layer.adjustments.sharpness > 0.01f) {
+                            applySharpenBitmap(prepared, layer.adjustments.sharpness).also {
+                                if (it !== prepared) prepared.recycle()
+                            }
+                        } else prepared
+                        HslColorProcessor.applyHslAdjustmentsIfNeeded(adjusted, layer.adjustments)
+                        val eff = LayerEffectsHelper.applyFillAndOuterEffects(
+                            sourceBmp = adjusted,
+                            fillStyle = layer.fillStyle,
+                            fillMediaBmp = fillMediaBmp,
+                            effectStyle = layer.effectStyle,
+                            applyOuterStrokeAndShadow = true,
+                            effectScale = (targetWidth / 360f).coerceIn(0.8f, if (isUltraHd) 6f else 4f)
+                        )
+                        if (eff.bitmap !== adjusted) adjusted.recycle()
+                        val padRatioX = (eff.bitmap.width.toFloat() / prepW.toFloat()).coerceAtLeast(1f)
+                        val padRatioY = (eff.bitmap.height.toFloat() / prepH.toFloat()).coerceAtLeast(1f)
+                        val finalImgBmp = LayerEffectsHelper.applyEraseMaskToPaddedBitmap(
+                            sourceBmp = eff.bitmap,
+                            eraseMaskBmp = eraseMaskBmp,
+                            padRatioX = padRatioX,
+                            padRatioY = padRatioY,
+                            recycleSourceOnReplace = true
+                        )
+                        canvas.save()
+                        canvas.translate(-drawW / 2f, -drawH / 2f)
+                        if (!layer.effectiveLiveCrop.isFull()) {
+                            val bounds = LayerTransformMatrix.computeMeshBoundingBox(
+                                boxW = drawW,
+                                boxH = drawH,
+                                transform3D = layer.transform3D
+                            )
+                            LayerEffectsHelper.clipLiveCropRect(canvas, layer.effectiveLiveCrop, bounds)
+                        }
+                        LayerEffectsHelper.drawBitmapWithEffectsAndWarp(
+                            canvas = canvas,
+                            bmp = finalImgBmp,
+                            boxW = drawW,
+                            boxH = drawH,
+                            transform3D = layer.transform3D,
+                            blendMode = layer.blendMode,
+                            alphaInt = layerAlphaInt,
+                            padRatioX = padRatioX,
+                            padRatioY = padRatioY
+                        )
+                        canvas.restore()
+                        finalImgBmp.recycle()
+                    }
+                    canvas.restore()
+                    return
+                }
                 val decodedBmp = decodeRgba8888Bitmap(layer.uriString, maxDimension = null)
                 val fallbackBmp = inMemoryBitmaps[layer.uriString]?.takeIf { !it.isRecycled }
                 val rawBmp = decodedBmp ?: fallbackBmp

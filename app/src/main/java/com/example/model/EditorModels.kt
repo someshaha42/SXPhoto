@@ -769,6 +769,7 @@ data class ImageLayer(
     override val fitSnapshot: CanvasFitSnapshot? = null,
     val originalBeforeBgRemoveUri: String? = null,
     val isDrawingLayer: Boolean = false,
+    val vectorStrokes: List<com.example.draw.VectorDrawingStroke> = emptyList(),
     override val eraseMaskUri: String? = null
 ) : EditorLayer {
     override fun withBaseTransform(

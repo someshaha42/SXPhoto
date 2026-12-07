@@ -22,6 +22,7 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.MetricAffectingSpan
+import android.text.style.ReplacementSpan
 import android.util.LruCache
 import androidx.core.graphics.ColorUtils
 import com.example.model.EmojiSourceMode
@@ -97,6 +98,97 @@ private class CustomEmojiFontSpan(
     }
 }
 
+private class CbdtEmojiSpan(
+    private val decoder: CbdtCblcEmojiDecoder,
+    private val fontId: String,
+    private val fontFilePath: String,
+    private val cluster: String,
+    private val forStrokePass: Boolean,
+    private val overrideColorForMask: Boolean,
+    private val layerAlpha: Int
+) : ReplacementSpan() {
+
+    private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    override fun getSize(
+        paint: Paint,
+        text: CharSequence?,
+        start: Int,
+        end: Int,
+        fm: Paint.FontMetricsInt?
+    ): Int {
+        val targetPx = paint.textSize.coerceAtLeast(8f)
+        val glyph = decoder.getOrDecodeEmojiCluster(
+            fontId = fontId,
+            fontFilePath = fontFilePath,
+            cluster = cluster,
+            targetPx = targetPx.roundToInt().coerceAtLeast(16)
+        )
+        if (fm != null) {
+            val pfm = paint.fontMetricsInt
+            fm.ascent = pfm.ascent
+            fm.descent = pfm.descent
+            fm.top = pfm.top
+            fm.bottom = pfm.bottom
+            fm.leading = pfm.leading
+        }
+        val ratio = if (glyph != null && glyph.heightPx > 0) {
+            (glyph.widthPx.toFloat() / glyph.heightPx.toFloat()).coerceIn(0.5f, 2.0f)
+        } else {
+            1f
+        }
+        return ceil((targetPx * ratio).toDouble()).toInt().coerceAtLeast(1)
+    }
+
+    override fun draw(
+        canvas: Canvas,
+        text: CharSequence?,
+        start: Int,
+        end: Int,
+        x: Float,
+        top: Int,
+        y: Int,
+        bottom: Int,
+        paint: Paint
+    ) {
+        if (forStrokePass) return
+        val targetPx = paint.textSize.coerceAtLeast(8f)
+        val glyph = decoder.getOrDecodeEmojiCluster(
+            fontId = fontId,
+            fontFilePath = fontFilePath,
+            cluster = cluster,
+            targetPx = targetPx.roundToInt().coerceAtLeast(16)
+        ) ?: return
+        if (glyph.bitmap.isRecycled) return
+
+        val ratio = if (glyph.heightPx > 0) {
+            (glyph.widthPx.toFloat() / glyph.heightPx.toFloat()).coerceIn(0.5f, 2.0f)
+        } else {
+            1f
+        }
+        val drawH = targetPx
+        val drawW = drawH * ratio
+        val pfm = paint.fontMetrics
+        val lineCenterY = y + (pfm.ascent + pfm.descent) * 0.5f
+        val dstTop = lineCenterY - drawH * 0.5f
+        val dst = RectF(x, dstTop, x + drawW, dstTop + drawH)
+
+        drawPaint.set(paint)
+        drawPaint.isAntiAlias = true
+        drawPaint.isFilterBitmap = true
+        if (overrideColorForMask) {
+            if (drawPaint.colorFilter == null && drawPaint.shader == null) {
+                drawPaint.colorFilter = PorterDuffColorFilter(paint.color, PorterDuff.Mode.SRC_IN)
+            }
+        } else {
+            drawPaint.colorFilter = null
+            drawPaint.shader = null
+            drawPaint.alpha = if (paint.alpha < 255) paint.alpha else layerAlpha
+        }
+        canvas.drawBitmap(glyph.bitmap, null, dst, drawPaint)
+    }
+}
+
 data class MeasuredTextBounds(
     val widthPx: Float,
     val heightPx: Float
@@ -118,10 +210,38 @@ class FontRenderEngine(private val context: Context) {
     private val metadataIndex = ConcurrentHashMap<String, FontMetadata>()
     private val loadLocks = ConcurrentHashMap<String, Mutex>()
 
+    val cbdtEmojiDecoder = CbdtCblcEmojiDecoder()
+
     private val maxCacheBytes = 32 * 1024 * 1024 // 32 MB bounded memory for optional glyph bitmaps
     private val glyphCache = object : LruCache<GlyphCacheKey, CachedGlyph>(maxCacheBytes) {
         override fun sizeOf(key: GlyphCacheKey, value: CachedGlyph): Int = value.byteCount
     }
+
+    private data class TextMetricsCacheKey(
+        val text: String,
+        val fontId: String,
+        val effectiveFontSizePx: Float,
+        val maxWidthPx: Float,
+        val exactWrapWidthPx: Float?,
+        val align: TextAlignOption,
+        val isBold: Boolean,
+        val isItalic: Boolean,
+        val isUnderline: Boolean,
+        val isStrikethrough: Boolean,
+        val letterSpacing: Float,
+        val wordSpacing: Float,
+        val lineSpacingMultiplier: Float,
+        val strokeWidth: Float,
+        val bgPillEnabled: Boolean,
+        val accent: LayerAccentStyle,
+        val preset: TextStylePreset,
+        val colorArgb: Long,
+        val opacity: Float,
+        val emojiSourceMode: EmojiSourceMode,
+        val appEmojiFontId: String?
+    )
+
+    private val textMetricsCache = object : LruCache<TextMetricsCacheKey, TextInkMetrics>(96) {}
 
     @Volatile private var cacheHits = 0L
     @Volatile private var cacheMisses = 0L
@@ -184,7 +304,10 @@ class FontRenderEngine(private val context: Context) {
         typefaceLru.remove(fontId)
         metadataIndex.remove(fontId)
         loadLocks.remove(fontId)
+        cbdtEmojiDecoder.evictFont(fontId)
         glyphCache.snapshot().keys.filter { it.fontId == fontId }.forEach { glyphCache.remove(it) }
+        textMetricsCache.snapshot().keys.filter { it.fontId == fontId || it.appEmojiFontId == fontId }
+            .forEach { textMetricsCache.remove(it) }
     }
 
     private fun loadTypefaceInternal(meta: FontMetadata?): Typeface {
@@ -243,8 +366,8 @@ class FontRenderEngine(private val context: Context) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 this.wordSpacing = safeWordSpacing
             }
-            if (effectiveFontSizePx > 96f) {
-                // Disable pixel-grid hinting at large sizes so vector outlines stay geometrically pure
+            if (effectiveFontSizePx > 48f) {
+                // Disable pixel-grid hinting above small sizes so vector outlines stay geometrically pure at all zooms
                 this.hinting = Paint.HINTING_OFF
             }
             if (!isPureColorEmojiFont) {
@@ -329,6 +452,31 @@ class FontRenderEngine(private val context: Context) {
         appEmojiFontId: String?,
         exactWrapWidthPx: Float?
     ): TextInkMetrics {
+        val cacheKey = TextMetricsCacheKey(
+            text = layer.text,
+            fontId = layer.fontId,
+            effectiveFontSizePx = effectiveFontSizePx,
+            maxWidthPx = maxWidthPx,
+            exactWrapWidthPx = exactWrapWidthPx,
+            align = layer.align,
+            isBold = layer.isBold,
+            isItalic = layer.isItalic,
+            isUnderline = layer.isUnderline,
+            isStrikethrough = layer.isStrikethrough,
+            letterSpacing = layer.effectiveLetterSpacing,
+            wordSpacing = layer.effectiveWordSpacing,
+            lineSpacingMultiplier = layer.lineSpacingMultiplier,
+            strokeWidth = layer.strokeWidth,
+            bgPillEnabled = layer.bgPillEnabled,
+            accent = layer.accent,
+            preset = layer.preset,
+            colorArgb = layer.colorArgb,
+            opacity = layer.opacity,
+            emojiSourceMode = emojiSourceMode,
+            appEmojiFontId = appEmojiFontId
+        )
+        textMetricsCache.get(cacheKey)?.let { return it }
+
         val meta = metadataIndex[layer.fontId]
         val isPureColorEmojiFont = meta?.classification == FontClassification.COLOR_EMOJI
         val layerAlpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
@@ -524,7 +672,7 @@ class FontRenderEngine(private val context: Context) {
         val padH = basePadH + strokeAllow + accentH + presetPad
         val padV = basePadV + strokeAllow + accentV + presetPad
 
-        return TextInkMetrics(
+        val computed = TextInkMetrics(
             styledText = styledText,
             textPaint = textPaint,
             alignment = alignment,
@@ -541,6 +689,8 @@ class FontRenderEngine(private val context: Context) {
             padH = padH,
             padV = padV
         )
+        textMetricsCache.put(cacheKey, computed)
+        return computed
     }
 
     fun measureTextLayerBounds(
@@ -991,7 +1141,9 @@ class FontRenderEngine(private val context: Context) {
                     lineSpacingMultiplier = safeLineMult
                 )
             } else {
-                staticLayout.draw(canvas)
+                synchronized(metrics) {
+                    staticLayout.draw(canvas)
+                }
             }
             return
         }
@@ -1018,7 +1170,9 @@ class FontRenderEngine(private val context: Context) {
                 lineSpacingMultiplier = safeLineMult
             )
         } else {
-            staticLayout.draw(canvas)
+            synchronized(metrics) {
+                staticLayout.draw(canvas)
+            }
         }
 
         fillStyle.fillColorArgb?.let { colArgb ->
@@ -1411,7 +1565,8 @@ class FontRenderEngine(private val context: Context) {
 
     /**
      * Draws a crisp resolution-independent vector specimen centered on the given Canvas.
-     * Used by the interactive font inspector zoom dialog so magnification never relies on a low-res bitmap.
+     * Used by the interactive font inspector zoom dialog so magnification never relies on a low-res bitmap,
+     * while rendering CBDT/CBLC bitmap color emojis from their native decoded strikes when [fontId] is supplied.
      */
     fun drawSampleTextVector(
         canvas: Canvas,
@@ -1420,19 +1575,31 @@ class FontRenderEngine(private val context: Context) {
         text: String,
         fontSizePx: Float,
         maxWidthPx: Float,
-        colorArgb: Int
+        colorArgb: Int,
+        fontId: String? = null
     ) {
+        val alphaInt = if (isPureColorEmojiFont) 255 else android.graphics.Color.alpha(colorArgb).coerceIn(0, 255)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
             this.typeface = typeface
             this.textSize = fontSizePx.coerceAtLeast(8f)
             this.color = if (isPureColorEmojiFont) android.graphics.Color.WHITE else colorArgb
-            if (fontSizePx > 96f) {
+            if (fontSizePx > 48f) {
                 this.hinting = Paint.HINTING_OFF
             }
         }
+        val renderedText: CharSequence = if (!fontId.isNullOrBlank()) {
+            buildStyledSpannable(
+                text = text,
+                layerFontId = fontId,
+                layerAlpha = alphaInt,
+                emojiSourceMode = EmojiSourceMode.SYSTEM
+            )
+        } else {
+            text
+        }
         val layoutWidth = maxWidthPx.roundToInt().coerceAtLeast(64)
         val layout = StaticLayout.Builder
-            .obtain(text, 0, text.length, paint, layoutWidth)
+            .obtain(renderedText, 0, renderedText.length, paint, layoutWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setIncludePad(true)
             .build()
@@ -1455,10 +1622,25 @@ class FontRenderEngine(private val context: Context) {
         if (text.isEmpty()) return builder
 
         val segments = segmentEmojiRuns(text)
+        val layerMeta = metadataIndex[layerFontId]
         val useAppFont = emojiSourceMode == EmojiSourceMode.APPLICATION && !appEmojiFontId.isNullOrBlank()
         val resolvedEmojiFontId = if (useAppFont) appEmojiFontId else null
-        val emojiTypeface = if (resolvedEmojiFontId != null) getTypeface(resolvedEmojiFontId) else Typeface.DEFAULT
         val emojiMeta = resolvedEmojiFontId?.let { metadataIndex[it] }
+
+        val activeCbdtFontId: String?
+        val activeCbdtPath: String?
+        if (useAppFont && resolvedEmojiFontId != null && emojiMeta?.colorTableType == ColorTableType.CBDT_CBLC) {
+            activeCbdtFontId = resolvedEmojiFontId
+            activeCbdtPath = (emojiMeta.renderablePath ?: emojiMeta.storagePath).takeIf { it.isNotBlank() }
+        } else if ((!useAppFont || resolvedEmojiFontId == layerFontId) && layerMeta?.colorTableType == ColorTableType.CBDT_CBLC) {
+            activeCbdtFontId = layerFontId
+            activeCbdtPath = (layerMeta.renderablePath ?: layerMeta.storagePath).takeIf { it.isNotBlank() }
+        } else {
+            activeCbdtFontId = null
+            activeCbdtPath = null
+        }
+
+        val emojiTypeface = if (resolvedEmojiFontId != null) getTypeface(resolvedEmojiFontId) else Typeface.DEFAULT
         val preserveColor = if (!useAppFont) {
             true
         } else {
@@ -1468,19 +1650,85 @@ class FontRenderEngine(private val context: Context) {
 
         for (seg in segments) {
             if (!seg.isEmoji) continue
-            if (useAppFont && resolvedEmojiFontId == layerFontId) continue
-            builder.setSpan(
-                CustomEmojiFontSpan(
-                    emojiTypeface = emojiTypeface,
-                    preserveOriginalColor = preserveColor,
-                    transparentForStrokePass = forStrokePass,
-                    overrideColorForMask = overrideColorForMask,
-                    layerAlpha = layerAlpha
-                ),
-                seg.start,
-                seg.end,
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
+            val canAttachCustomTypefaceSpan = !(useAppFont && resolvedEmojiFontId == layerFontId)
+
+            if (activeCbdtFontId != null && activeCbdtPath != null) {
+                val segText = text.substring(seg.start, seg.end)
+                val bi = BreakIterator.getCharacterInstance()
+                bi.setText(segText)
+                var cStart = bi.first()
+                var cEnd = bi.next()
+                var fallbackRunStart = -1
+
+                while (cEnd != BreakIterator.DONE) {
+                    val cluster = segText.substring(cStart, cEnd)
+                    val absStart = seg.start + cStart
+                    val absEnd = seg.start + cEnd
+                    if (cbdtEmojiDecoder.hasGlyphForCluster(activeCbdtFontId, activeCbdtPath, cluster)) {
+                        if (fallbackRunStart >= 0 && canAttachCustomTypefaceSpan) {
+                            builder.setSpan(
+                                CustomEmojiFontSpan(
+                                    emojiTypeface = emojiTypeface,
+                                    preserveOriginalColor = preserveColor,
+                                    transparentForStrokePass = forStrokePass,
+                                    overrideColorForMask = overrideColorForMask,
+                                    layerAlpha = layerAlpha
+                                ),
+                                fallbackRunStart,
+                                absStart,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            fallbackRunStart = -1
+                        }
+                        builder.setSpan(
+                            CbdtEmojiSpan(
+                                decoder = cbdtEmojiDecoder,
+                                fontId = activeCbdtFontId,
+                                fontFilePath = activeCbdtPath,
+                                cluster = cluster,
+                                forStrokePass = forStrokePass,
+                                overrideColorForMask = overrideColorForMask,
+                                layerAlpha = layerAlpha
+                            ),
+                            absStart,
+                            absEnd,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    } else if (fallbackRunStart < 0) {
+                        fallbackRunStart = absStart
+                    }
+                    cStart = cEnd
+                    cEnd = bi.next()
+                }
+
+                if (fallbackRunStart >= 0 && canAttachCustomTypefaceSpan) {
+                    builder.setSpan(
+                        CustomEmojiFontSpan(
+                            emojiTypeface = emojiTypeface,
+                            preserveOriginalColor = preserveColor,
+                            transparentForStrokePass = forStrokePass,
+                            overrideColorForMask = overrideColorForMask,
+                            layerAlpha = layerAlpha
+                        ),
+                        fallbackRunStart,
+                        seg.end,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            } else if (canAttachCustomTypefaceSpan) {
+                builder.setSpan(
+                    CustomEmojiFontSpan(
+                        emojiTypeface = emojiTypeface,
+                        preserveOriginalColor = preserveColor,
+                        transparentForStrokePass = forStrokePass,
+                        overrideColorForMask = overrideColorForMask,
+                        layerAlpha = layerAlpha
+                    ),
+                    seg.start,
+                    seg.end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
         }
         return builder
     }
@@ -1590,20 +1838,21 @@ class FontRenderEngine(private val context: Context) {
         } else {
             emptyList()
         }
+        val cbdtStats = cbdtEmojiDecoder.getCacheStats()
         return FontDiagnosticsSnapshot(
             totalFonts = all.size,
             bundledCount = bundled,
             importedCount = imported,
             colorEmojiCount = emoji,
-            cacheHitCount = cacheHits,
-            cacheMissCount = cacheMisses,
-            cacheMemoryBytes = glyphCache.size(),
-            cacheMaxBytes = maxCacheBytes,
-            cacheEntryCount = glyphCache.snapshot().size,
-            lastRasterizationMs = lastRasterMs,
-            avgRasterizationMs = if (rasterCount > 0) totalRasterMs / rasterCount else 0.0,
-            lastRequestedPx = lastRequestedPx,
-            lastRenderedPx = lastRenderedPx,
+            cacheHitCount = cacheHits + cbdtStats.hitCount,
+            cacheMissCount = cacheMisses + cbdtStats.missCount,
+            cacheMemoryBytes = glyphCache.size() + cbdtStats.memoryBytes,
+            cacheMaxBytes = maxCacheBytes + cbdtStats.maxBytes,
+            cacheEntryCount = glyphCache.snapshot().size + cbdtStats.entryCount,
+            lastRasterizationMs = if (cbdtStats.lastDecodeMs > 0.0) cbdtStats.lastDecodeMs else lastRasterMs,
+            avgRasterizationMs = if (rasterCount > 0) totalRasterMs / rasterCount else cbdtStats.avgDecodeMs,
+            lastRequestedPx = if (cbdtStats.lastRequestedPx > 0) cbdtStats.lastRequestedPx else lastRequestedPx,
+            lastRenderedPx = if (cbdtStats.lastRenderedPx > 0) cbdtStats.lastRenderedPx else lastRenderedPx,
             activeFontDiagnostics = details
         )
     }

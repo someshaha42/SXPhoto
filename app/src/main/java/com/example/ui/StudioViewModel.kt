@@ -16,6 +16,8 @@ import com.example.draw.DrawStabilizerConfig
 import com.example.draw.DrawStabilizerMethod
 import com.example.draw.DrawToolMode
 import com.example.draw.DrawToolState
+import com.example.draw.VectorDrawingStroke
+import com.example.draw.VectorStrokePoint
 import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
 import com.example.eraser.EraserToolState
@@ -4321,6 +4323,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val bmpFromLayer = layer?.let { _imageBitmaps.value[it.uriString] }
         if (bmpFromLayer != null && !bmpFromLayer.isRecycled) {
             _activeDrawingBitmap.value = bmpFromLayer.copy(Bitmap.Config.ARGB_8888, true)
+        } else if (layer != null && layer.vectorStrokes.isNotEmpty()) {
+            val w = layer.originalWidth.coerceAtLeast(64)
+            val h = layer.originalHeight.coerceAtLeast(64)
+            val reconstructed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.TRANSPARENT)
+            }
+            DrawEngine.renderVectorStrokesToCanvas(
+                canvas = Canvas(reconstructed),
+                strokes = layer.vectorStrokes,
+                dstRect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+            )
+            _activeDrawingBitmap.value = reconstructed
         } else {
             val current = _activeDrawingBitmap.value
             if (current != null && !current.isRecycled) {
@@ -4587,16 +4601,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             backup.recycle()
         }
 
+        val strokeWidthScale = computeDrawBitmapWidthScale(bmp)
         DrawEngine.renderStrokeToCanvas(
             canvas = Canvas(bmp),
             points = basePts,
             pointScale = 1f,
-            widthScale = computeDrawBitmapWidthScale(bmp),
+            widthScale = strokeWidthScale,
             toolMode = state.toolMode,
             preset = state.preset,
             brushSizePx = state.brushSizePx,
             opacity = state.brushOpacity,
             colorArgb = state.brushColorArgb
+        )
+
+        val recordedStroke = VectorDrawingStroke(
+            points = basePts.map { VectorStrokePoint(it.x, it.y, it.timeMs) },
+            toolMode = state.toolMode,
+            preset = state.preset,
+            brushSizePx = state.brushSizePx,
+            widthScale = strokeWidthScale,
+            opacity = state.brushOpacity,
+            colorArgb = state.brushColorArgb,
+            referenceWidth = bmp.width.toFloat(),
+            referenceHeight = bmp.height.toFloat()
         )
 
         val snapshotBmp = bmp.copy(Bitmap.Config.ARGB_8888, false)
@@ -4620,7 +4647,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             uriString = uriString,
                             originalWidth = snapshotBmp.width,
                             originalHeight = snapshotBmp.height,
-                            isDrawingLayer = true
+                            isDrawingLayer = true,
+                            vectorStrokes = l.vectorStrokes + recordedStroke
                         )
                     } else l
                 }
@@ -4632,7 +4660,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     originalWidth = snapshotBmp.width,
                     originalHeight = snapshotBmp.height,
                     scale = defaultScale,
-                    isDrawingLayer = true
+                    isDrawingLayer = true,
+                    vectorStrokes = listOf(recordedStroke)
                 )
                 current.layers + newLayer
             }

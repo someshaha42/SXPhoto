@@ -639,7 +639,8 @@ private fun FontDetailZoomDialog(
                                     text = sampleText,
                                     fontSizePx = effectivePx,
                                     maxWidthPx = (size.width * zoomFactor).coerceAtLeast(effectivePx * 8f),
-                                    colorArgb = textColorInt
+                                    colorArgb = textColorInt,
+                                    fontId = font.id
                                 )
                                 canvas.nativeCanvas.restore()
                             }

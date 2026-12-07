@@ -1,10 +1,14 @@
 package com.example.draw
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class DrawToolMode(val label: String) {
     BRUSH("Brush"),
     ERASER("Eraser")
 }
 
+@Serializable
 enum class DrawBrushPreset(
     val id: String,
     val displayName: String,
@@ -86,6 +90,26 @@ data class DrawStabilizerConfig(
     val constantLevel: Int = 0,     // 0 = OFF, 1..10
     val fastStrokesLevel: Int = 0,  // 0 = OFF, 1..10
     val useLegacyStabilization: Boolean = false
+)
+
+@Serializable
+data class VectorStrokePoint(
+    val x: Float,
+    val y: Float,
+    val timeMs: Long = 0L
+)
+
+@Serializable
+data class VectorDrawingStroke(
+    val points: List<VectorStrokePoint>,
+    val toolMode: DrawToolMode = DrawToolMode.BRUSH,
+    val preset: DrawBrushPreset = DrawBrushPreset.DIP_PEN_HARD,
+    val brushSizePx: Float = 20f,
+    val widthScale: Float = 1f,
+    val opacity: Float = 1f,
+    val colorArgb: Int = 0xFF000000.toInt(),
+    val referenceWidth: Float = 2800f,
+    val referenceHeight: Float = 2800f
 )
 
 data class DrawToolState(

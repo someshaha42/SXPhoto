@@ -19,6 +19,7 @@ import com.example.data.HslColorProcessor
 import com.example.data.LayerEffectsHelper
 import com.example.data.LayerTransformMatrix
 import com.example.data.MediaStorageManager
+import com.example.draw.DrawEngine
 import com.example.fonts.FontRenderEngine
 import com.example.model.EditorLayer
 import com.example.model.ExportCropMode
@@ -130,6 +131,13 @@ class KotlinExportEngine(private val context: Context) {
 
         fun getDimensions(layer: ImageLayer): Pair<Int, Int> {
             dimensionCache[layer.uriString]?.let { return it }
+            if (layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty() &&
+                layer.originalWidth > 0 && layer.originalHeight > 0
+            ) {
+                val dims = layer.originalWidth to layer.originalHeight
+                dimensionCache[layer.uriString] = dims
+                return dims
+            }
             val mem = inMemoryBitmaps[layer.uriString]?.takeIf { !it.isRecycled }
             if (mem != null) {
                 val dims = mem.width to mem.height
@@ -149,10 +157,15 @@ class KotlinExportEngine(private val context: Context) {
 
         fun getOpaqueBoundsNorm(layer: ImageLayer): RectF {
             val cropNorm = layer.crop.normalized()
-            val cacheKey = "${layer.uriString}|${cropNorm.left}|${cropNorm.top}|${cropNorm.right}|${cropNorm.bottom}|${layer.cropShape}"
+            val cacheKey = "${layer.uriString}|${cropNorm.left}|${cropNorm.top}|${cropNorm.right}|${cropNorm.bottom}|${layer.cropShape}|vec=${layer.vectorStrokes.size}"
             opaqueScanCache[cacheKey]?.let { return it }
 
             val mem = inMemoryBitmaps[layer.uriString]?.takeIf { !it.isRecycled }
+            if (mem == null && layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()) {
+                val vecBounds = DrawEngine.computeTightVectorBoundsNorm(layer.vectorStrokes, cropNorm, layer.cropShape)
+                opaqueScanCache[cacheKey] = vecBounds
+                return vecBounds
+            }
             val scanBmp: Bitmap?
             var shouldRecycleScan = false
             if (mem != null) {
@@ -164,6 +177,8 @@ class KotlinExportEngine(private val context: Context) {
 
             val result = if (scanBmp != null && !scanBmp.isRecycled) {
                 LayerEffectsHelper.computeTightOpaqueBoundsNorm(scanBmp, cropNorm, layer.cropShape)
+            } else if (layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()) {
+                DrawEngine.computeTightVectorBoundsNorm(layer.vectorStrokes, cropNorm, layer.cropShape)
             } else {
                 RectF(0f, 0f, 1f, 1f)
             }
@@ -903,9 +918,124 @@ class KotlinExportEngine(private val context: Context) {
                 val drawW = if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio
                 val drawH = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
 
-                // Source-resolution-aware decoding target (preserve cropped region resolution cleanly)
+                // Vector drawing layer: render preserved stroke paths directly at export resolution
                 val destW = drawW * cumulativeScale * layer.stretchX
                 val destH = drawH * cumulativeScale * layer.stretchY
+                val tintArgb = layer.tintColorArgb
+                val requiresPrepared = !layer.transform3D.isIdentity() ||
+                    layer.blendMode != LayerBlendMode.NORMAL ||
+                    layer.fillStyle.hasFill() ||
+                    layer.effectStyle.hasEffects() ||
+                    !layer.eraseMaskUri.isNullOrBlank()
+
+                if (layer.isDrawingLayer && layer.vectorStrokes.isNotEmpty()) {
+                    val vecFilter = if (!layer.adjustments.isIdentity()) {
+                        ColorMatrixColorFilter(MediaStorageManager.buildColorMatrix(layer.adjustments))
+                    } else null
+                    val needsBitmapPass = requiresPrepared ||
+                        layer.adjustments.hasHslTargets() ||
+                        layer.adjustments.sharpness > 0.01f
+
+                    if (!needsBitmapPass) {
+                        val dst = RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f)
+                        if (!layer.effectiveLiveCrop.isFull()) {
+                            val lc = layer.effectiveLiveCrop.normalized()
+                            canvas.clipRect(
+                                dst.left + lc.left * dst.width(),
+                                dst.top + lc.top * dst.height(),
+                                dst.left + lc.right * dst.width(),
+                                dst.top + lc.bottom * dst.height()
+                            )
+                        }
+                        DrawEngine.renderVectorStrokesToCanvas(
+                            canvas = canvas,
+                            strokes = layer.vectorStrokes,
+                            dstRect = dst,
+                            cropNorm = cropNormInit,
+                            cropShape = layer.cropShape,
+                            paintColorFilter = vecFilter,
+                            layerAlphaInt = layerAlphaInt,
+                            tintColorArgb = tintArgb?.toInt(),
+                            vignette = layer.adjustments.vignette
+                        )
+                    } else {
+                        val rasterKey = "vec|$layerCachePrefix|${destW.roundToInt()}x${destH.roundToInt()}|${layer.eraseMaskUri ?: ""}|${layer.adjustments.hslAdjustments.hashCode()}"
+                        val (effBmp, ratios) = assetCache.getOrBuildPreparedOffscreen("${rasterKey}|fx") {
+                            val maxPrep = MAX_EFFECT_PREP_DIM.toFloat()
+                            val desiredW = max(drawW, destW).coerceAtLeast(1f)
+                            val desiredH = max(drawH, destH).coerceAtLeast(1f)
+                            val prepScale = min(1f, maxPrep / max(desiredW, desiredH))
+                            val prepW = (desiredW * prepScale).roundToInt().coerceIn(24, MAX_EFFECT_PREP_DIM)
+                            val prepH = (desiredH * prepScale).roundToInt().coerceIn(24, MAX_EFFECT_PREP_DIM)
+                            val prepared = Bitmap.createBitmap(prepW, prepH, Bitmap.Config.ARGB_8888)
+                            val prepDst = RectF(0f, 0f, prepW.toFloat(), prepH.toFloat())
+                            DrawEngine.renderVectorStrokesToCanvas(
+                                canvas = Canvas(prepared),
+                                strokes = layer.vectorStrokes,
+                                dstRect = prepDst,
+                                cropNorm = cropNormInit,
+                                cropShape = layer.cropShape,
+                                paintColorFilter = vecFilter,
+                                layerAlphaInt = 255,
+                                tintColorArgb = tintArgb?.toInt(),
+                                vignette = layer.adjustments.vignette
+                            )
+                            val adjustedVec = if (layer.adjustments.sharpness > 0.01f) {
+                                val sharp = NativePixelEngine.sharpenBitmap(prepared, layer.adjustments.sharpness.coerceIn(0f, 1f) * 1.4f)
+                                if (sharp !== prepared) prepared.recycle()
+                                sharp
+                            } else prepared
+                            HslColorProcessor.applyHslAdjustmentsIfNeeded(adjustedVec, layer.adjustments)
+                            val eff = LayerEffectsHelper.applyFillAndOuterEffects(
+                                sourceBmp = adjustedVec,
+                                fillStyle = layer.fillStyle,
+                                fillMediaBmp = fillMediaBmp,
+                                effectStyle = layer.effectStyle,
+                                applyOuterStrokeAndShadow = true,
+                                effectScale = (resolutionFactor * prepScale).coerceIn(0.5f, 12f),
+                                maxOutputDim = MAX_EFFECT_TEX_DIM
+                            )
+                            if (eff.bitmap !== adjustedVec) adjustedVec.recycle()
+                            val prX = (eff.bitmap.width.toFloat() / prepW.toFloat()).coerceAtLeast(1f)
+                            val prY = (eff.bitmap.height.toFloat() / prepH.toFloat()).coerceAtLeast(1f)
+                            val maskedImgBmp = LayerEffectsHelper.applyEraseMaskToPaddedBitmap(
+                                sourceBmp = eff.bitmap,
+                                eraseMaskBmp = eraseMaskBmp,
+                                padRatioX = prX,
+                                padRatioY = prY,
+                                recycleSourceOnReplace = true
+                            )
+                            maskedImgBmp to (prX to prY)
+                        }
+
+                        canvas.save()
+                        canvas.translate(-drawW / 2f, -drawH / 2f)
+                        if (!layer.effectiveLiveCrop.isFull()) {
+                            val bounds = LayerTransformMatrix.computeMeshBoundingBox(
+                                boxW = drawW,
+                                boxH = drawH,
+                                transform3D = layer.transform3D
+                            )
+                            LayerEffectsHelper.clipLiveCropRect(canvas, layer.effectiveLiveCrop, bounds)
+                        }
+                        LayerEffectsHelper.drawBitmapWithEffectsAndWarp(
+                            canvas = canvas,
+                            bmp = effBmp,
+                            boxW = drawW,
+                            boxH = drawH,
+                            transform3D = layer.transform3D,
+                            blendMode = layer.blendMode,
+                            alphaInt = layerAlphaInt,
+                            padRatioX = ratios.first,
+                            padRatioY = ratios.second
+                        )
+                        canvas.restore()
+                    }
+                    canvas.restore()
+                    return
+                }
+
+                // Source-resolution-aware decoding target (preserve cropped region resolution cleanly)
                 val cropFracW = (cropNormInit.right - cropNormInit.left).coerceAtLeast(0.02f)
                 val cropFracH = (cropNormInit.bottom - cropNormInit.top).coerceAtLeast(0.02f)
                 val neededFullMaxDim = max(destW / cropFracW, destH / cropFracH).roundToInt().coerceIn(256, MAX_SOURCE_DECODE_DIM)
@@ -917,12 +1047,6 @@ class KotlinExportEngine(private val context: Context) {
                             colorFilter = ColorMatrixColorFilter(MediaStorageManager.buildColorMatrix(layer.adjustments))
                         }
                     }
-                    val tintArgb = layer.tintColorArgb
-                    val requiresPrepared = !layer.transform3D.isIdentity() ||
-                        layer.blendMode != LayerBlendMode.NORMAL ||
-                        layer.fillStyle.hasFill() ||
-                        layer.effectStyle.hasEffects() ||
-                        !layer.eraseMaskUri.isNullOrBlank()
 
                     val rasterCacheKey = "img|$layerCachePrefix|${destW.roundToInt()}x${destH.roundToInt()}|${layer.eraseMaskUri ?: ""}|${layer.adjustments.hslAdjustments.hashCode()}"
                     val preparedSrcPair = assetCache.getOrBuildPreparedOffscreen("${rasterCacheKey}|src") {
