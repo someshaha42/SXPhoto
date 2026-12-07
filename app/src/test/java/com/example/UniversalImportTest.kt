@@ -124,12 +124,12 @@ class UniversalImportTest {
                 writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
                 setLastModified(1_000_000L)
             }
-            val repackedTar = File(dl, "repacked.tar").apply {
-                writeTarEntries(mapOf("readme.txt" to "hi".toByteArray()))
+            val midZip = File(dl, "mid_pack.zip").apply {
+                writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
                 setLastModified(2_000_000L)
             }
-            val newerRar = File(dl, "recent.rar").apply {
-                writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01))
+            val newerZip = File(dl, "recent_pack.zip").apply {
+                writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
                 setLastModified(3_000_000L)
             }
             // Older file modified recently should rise to top in "New"
@@ -137,21 +137,24 @@ class UniversalImportTest {
                 writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
                 setLastModified(5_000_000L)
             }
-            // Unsupported archives & non-font files must NOT appear in ZIP or Text tabs
+            // Non-allowed archives & non-TTF fonts must NOT appear in ZIP or Text tabs
+            File(dl, "ignored.rar").writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01))
+            File(dl, "ignored.tar").writeTarEntries(mapOf("readme.txt" to "hi".toByteArray()))
             File(dl, "ignored.7z").writeBytes(ByteArray(32))
             File(dl, "ignored.gz").writeBytes(ByteArray(32))
             File(dl, "notes.txt").writeText("not a font")
+            File(dl, "ignored.otf").writeBytes(buildMinimalOtfBytes())
             File(dl, "web.woff").writeBytes(ByteArray(32))
             File(dl, "web2.woff2").writeBytes(ByteArray(32))
             File(dl, "collection.ttc").writeBytes(ByteArray(32))
 
-            // Strict TTF & OTF fonts
+            // Strict TTF fonts only
             val fontTtf = File(dl, "Display.ttf").apply {
                 writeBytes(buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap")))
                 setLastModified(4_000_000L)
             }
-            val fontOtf = File(dl, "Editorial.otf").apply {
-                writeBytes(buildMinimalOtfBytes())
+            val fontTtf2 = File(dl, "Editorial.ttf").apply {
+                writeBytes(buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap")))
                 setLastModified(3_500_000L)
             }
 
@@ -213,12 +216,14 @@ class UniversalImportTest {
             composeRule.onNodeWithTag("universal_import_system_picker_button").assertIsDisplayed().performClick()
             assertEquals(1, systemPickerLaunchCount)
 
-            // Default ZIP sort is New: modified_old.zip > recent.rar > repacked.tar > old_pack.zip
+            // Default ZIP sort is New: modified_old.zip > recent_pack.zip > mid_pack.zip > old_pack.zip
             assertEquals(ArchiveSortOrder.NEW, vm.universalImportState.value.sortOrder)
             assertEquals(
-                listOf(modifiedOldZip.name, newerRar.name, repackedTar.name, oldZip.name),
+                listOf(modifiedOldZip.name, newerZip.name, midZip.name, oldZip.name),
                 vm.universalImportState.value.archiveItems.map { it.displayName }
             )
+            composeRule.onNodeWithTag("universal_import_item_ignored.rar").assertDoesNotExist()
+            composeRule.onNodeWithTag("universal_import_item_ignored.tar").assertDoesNotExist()
             composeRule.onNodeWithTag("universal_import_item_ignored.7z").assertDoesNotExist()
             composeRule.onNodeWithTag("universal_import_item_ignored.gz").assertDoesNotExist()
 
@@ -232,20 +237,21 @@ class UniversalImportTest {
 
             assertEquals(ArchiveSortOrder.OLD, vm.universalImportState.value.sortOrder)
             assertEquals(
-                listOf(oldZip.name, repackedTar.name, newerRar.name, modifiedOldZip.name),
+                listOf(oldZip.name, midZip.name, newerZip.name, modifiedOldZip.name),
                 vm.universalImportState.value.archiveItems.map { it.displayName }
             )
 
-            // Switch to Text tab -> strictly TTF & OTF only
+            // Switch to Text tab -> strictly TTF only
             composeRule.onNodeWithTag("universal_import_tab_text").performClick()
             composeRule.waitForIdle()
             assertEquals(UniversalImportTab.TEXT, vm.universalImportState.value.activeTab)
             assertEquals(
-                setOf(fontTtf.name, fontOtf.name),
+                setOf(fontTtf.name, fontTtf2.name),
                 vm.universalImportState.value.fontItems.map { it.displayName }.toSet()
             )
             composeRule.onNodeWithTag("universal_import_item_Display.ttf").assertIsDisplayed()
-            composeRule.onNodeWithTag("universal_import_item_Editorial.otf").assertIsDisplayed()
+            composeRule.onNodeWithTag("universal_import_item_Editorial.ttf").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("universal_import_item_ignored.otf").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_notes.txt").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_web.woff").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_web2.woff2").assertCountEquals(0)
@@ -282,7 +288,11 @@ class UniversalImportTest {
             File(music, "track.mp3").writeBytes(ByteArray(64))
 
             val fontsSub = File(sandboxRoot, "Fonts/Serif").apply { mkdirs() }
-            File(fontsSub, "Classic.otf").writeBytes(buildMinimalOtfBytes())
+            File(fontsSub, "Classic.ttf").writeBytes(buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap")))
+
+            val legacyOnly = File(sandboxRoot, "LegacyOnly").apply { mkdirs() }
+            File(legacyOnly, "OldFont.otf").writeBytes(buildMinimalOtfBytes())
+            File(legacyOnly, "OldPack.rar").writeBytes(ByteArray(16))
 
             File(sandboxRoot, "EmptyFolder").mkdirs()
 
@@ -364,19 +374,22 @@ class UniversalImportTest {
             assertTrue(File(importedRmbg.filePath).exists())
             assertTrue(File(File(importedRmbg.filePath).parentFile, "rmbg.onnx.data").exists())
 
-            // 2. Context-filtered TAR in FONTS_ONLY -> extracts ONLY .otf, ignores .onnx inside same TAR
-            val tarBundle = File(sandboxRoot, "mixed_tar.tar").apply {
-                writeTarEntries(
+            // 2. Context-filtered ZIP in FONTS_ONLY -> extracts ONLY .ttf, ignores .onnx inside same ZIP
+            val ttfBytesDistinct = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
+            val fontsOnlyZip = File(sandboxRoot, "mixed_fonts_only.zip").apply {
+                writeZipEntries(
                     mapOf(
-                        "sub/Editorial.otf" to otfBytes,
+                        "sub/Editorial.ttf" to ttfBytesDistinct,
                         "sub/ignored_in_font_mode.onnx" to onnxBytesDifferent
                     )
                 )
             }
             vm.openUniversalImport(UniversalImportContext.FONTS_ONLY)
             awaitBrowserReady(vm)
-            val tarItem = vm.universalImportState.value.archiveItems.first { it.displayName == tarBundle.name }
-            vm.importUniversalItem(tarItem)
+            vm.refreshUniversalImportBrowser()
+            awaitBrowserReady(vm)
+            val fontsZipItem = vm.universalImportState.value.archiveItems.first { it.displayName == fontsOnlyZip.name }
+            vm.importUniversalItem(fontsZipItem)
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 2, vm.fonts.value.size)
@@ -553,11 +566,11 @@ class UniversalImportTest {
 
             // 2. Multi-file selection + system file picker batch URI import + read-only verification
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
-            val otfBytes = buildMinimalOtfBytes()
+            val ttfBytesDistinct = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
             val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
 
             val srcTtf = File(sandboxRoot, "BatchSans.ttf").apply { writeBytes(ttfBytes) }
-            val srcOtf = File(sandboxRoot, "BatchSerif.otf").apply { writeBytes(otfBytes) }
+            val srcTtf2 = File(sandboxRoot, "BatchSerif.ttf").apply { writeBytes(ttfBytesDistinct) }
             val srcOnnx = File(sandboxRoot, "batch_seg.onnx").apply { writeBytes(onnxBytes) }
             val srcPhoto = File(sandboxRoot, "ignored_photo.jpg").apply { writeBytes(ByteArray(32)) }
 
@@ -589,14 +602,14 @@ class UniversalImportTest {
             // Test in-app multi-select across browser items
             vm.openUniversalImport(UniversalImportContext.ALL)
             awaitBrowserReady(vm)
-            val otfItem = vm.universalImportState.value.fontItems.first { it.displayName == srcOtf.name }
-            vm.toggleUniversalSelection(otfItem.id)
-            assertTrue(otfItem.id in vm.universalImportState.value.selectedItemIds)
+            val ttf2Item = vm.universalImportState.value.fontItems.first { it.displayName == srcTtf2.name }
+            vm.toggleUniversalSelection(ttf2Item.id)
+            assertTrue(ttf2Item.id in vm.universalImportState.value.selectedItemIds)
             vm.importSelectedUniversalItems()
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 2, vm.fonts.value.size)
-            assertTrue(srcOtf.exists())
+            assertTrue(srcTtf2.exists())
         } finally {
             sandboxRoot.deleteRecursively()
         }
@@ -624,7 +637,9 @@ class UniversalImportTest {
             }
             File(mediaDir, "MediaFont.ttf").apply { writeBytes(ttfBytes) }
             File(secondaryModelsDir, "sd_remover.onnx").apply { writeBytes(onnxBytes) }
-            File(secondaryVol, "SecondarySerif.otf").apply { writeBytes(otfBytes) }
+            File(secondaryVol, "SecondarySerif.ttf").apply { writeBytes(ttfBytes) }
+            File(secondaryVol, "IgnoredFont.otf").apply { writeBytes(otfBytes) }
+            File(secondaryVol, "IgnoredArchive.tar").apply { writeTarEntries(mapOf("a.ttf" to ttfBytes)) }
 
             // Restricted Android/data, Android/obb, and .Trash should be excluded
             File(androidDataDir, "hidden_app.zip").apply {
@@ -659,7 +674,7 @@ class UniversalImportTest {
 
             assertEquals(listOf("pack_one.zip"), snapshot.archives.map { it.displayName })
             assertEquals(
-                listOf("MediaFont.ttf", "SecondarySerif.otf"),
+                listOf("MediaFont.ttf", "SecondarySerif.ttf"),
                 snapshot.fonts.map { it.displayName }.sorted()
             )
             assertEquals(listOf("sd_remover.onnx"), snapshot.onnxModels.map { it.displayName })
@@ -687,6 +702,121 @@ class UniversalImportTest {
         } finally {
             primaryVol.deleteRecursively()
             secondaryVol.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun persistentScanHistorySurvivesRestartWithoutRepeatedFullScanAndMergesIncrementally() {
+        val sandboxRoot = createTempSandbox("persistent_history")
+        try {
+            val downloads = File(sandboxRoot, "Downloads").apply { mkdirs() }
+            val unchangedSub = File(sandboxRoot, "UnchangedFolder").apply { mkdirs() }
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
+
+            File(downloads, "initial_pack.zip").writeZipEntries(mapOf("a.ttf" to ttfBytes))
+            File(downloads, "initial_font.ttf").writeBytes(ttfBytes)
+            File(unchangedSub, "initial_model.onnx").writeBytes(onnxBytes)
+            // Excluded formats must never enter persistent history
+            File(downloads, "excluded.otf").writeBytes(buildMinimalOtfBytes())
+            File(downloads, "excluded.rar").writeBytes(ByteArray(16))
+            File(downloads, "excluded.tar").writeTarEntries(mapOf("b.ttf" to ttfBytes))
+
+            val browser1 = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            val vm1 = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = browser1
+            }
+
+            // 1. Initial open performs initial scan once and persists to Room
+            vm1.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm1)
+
+            assertEquals(1, browser1.fullScanCount)
+            assertEquals(listOf("initial_pack.zip"), vm1.universalImportState.value.archiveItems.map { it.displayName })
+            assertEquals(listOf("initial_font.ttf"), vm1.universalImportState.value.fontItems.map { it.displayName })
+            assertEquals(listOf("initial_model.onnx"), vm1.universalImportState.value.onnxItems.map { it.displayName })
+
+            // Sort order change and directory navigation must NOT trigger full or incremental scans
+            vm1.setUniversalImportSortOrder(ArchiveSortOrder.OLD)
+            val rootDirs = vm1.universalImportState.value.fileListing.directories
+            if (rootDirs.isNotEmpty()) {
+                vm1.navigateToUniversalDirectory(rootDirs.first())
+                awaitBrowserReady(vm1)
+            }
+            assertEquals(1, browser1.fullScanCount)
+            assertEquals(0, browser1.incrementalScanCount)
+
+            // 2. Simulate app restart with a brand new StudioViewModel reading the same persistent DB
+            val browser2 = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            val vm2 = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = browser2
+                incrementalScanCooldownMs = 60_000L
+            }
+
+            vm2.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm2)
+
+            // Must display saved history immediately with ZERO repeated full scan
+            assertEquals(0, browser2.fullScanCount)
+            assertEquals(0, browser2.incrementalScanCount)
+            assertEquals(listOf("initial_pack.zip"), vm2.universalImportState.value.archiveItems.map { it.displayName })
+            assertEquals(listOf("initial_font.ttf"), vm2.universalImportState.value.fontItems.map { it.displayName })
+            assertEquals(listOf("initial_model.onnx"), vm2.universalImportState.value.onnxItems.map { it.displayName })
+
+            // 3. Add a brand new file into Downloads while UnchangedFolder stays untouched
+            val newFont = File(downloads, "newly_added.ttf").apply { writeBytes(ttfBytes) }
+            val newNestedDir = File(sandboxRoot, "BrandNewSub").apply { mkdirs() }
+            File(newNestedDir, "extra_pack.zip").writeZipEntries(mapOf("c.ttf" to ttfBytes))
+
+            vm2.refreshUniversalImportBrowser()
+            // Even before/during completion, existing results must never be wiped
+            assertTrue(vm2.universalImportState.value.archiveItems.any { it.displayName == "initial_pack.zip" })
+            assertTrue(vm2.universalImportState.value.fontItems.any { it.displayName == "initial_font.ttf" })
+            assertTrue(vm2.universalImportState.value.onnxItems.any { it.displayName == "initial_model.onnx" })
+            awaitBrowserReady(vm2)
+
+            assertEquals(0, browser2.fullScanCount)
+            assertEquals(1, browser2.incrementalScanCount)
+            assertTrue("Unchanged directory should be skipped during incremental scan", browser2.lastSkippedDirCount >= 1)
+            assertEquals(
+                setOf("initial_pack.zip", "extra_pack.zip"),
+                vm2.universalImportState.value.archiveItems.map { it.displayName }.toSet()
+            )
+            assertEquals(
+                setOf("initial_font.ttf", "newly_added.ttf"),
+                vm2.universalImportState.value.fontItems.map { it.displayName }.toSet()
+            )
+            assertEquals(listOf("initial_model.onnx"), vm2.universalImportState.value.onnxItems.map { it.displayName })
+
+            // 4. Refresh again with no changes -> no duplicates, existing results preserved
+            vm2.refreshUniversalImportBrowser()
+            awaitBrowserReady(vm2)
+            assertEquals(2, vm2.universalImportState.value.archiveItems.size)
+            assertEquals(2, vm2.universalImportState.value.fontItems.size)
+            assertEquals(1, vm2.universalImportState.value.onnxItems.size)
+
+            // 5. Duplicate prevention check at repository level (same canonical path / matching fingerprint)
+            val dupOutcome = kotlinx.coroutines.runBlocking {
+                vm2.scanHistoryRepository.mergeDiscoveredItems(
+                    listOf(
+                        com.example.importer.ImportableFileItem(
+                            id = "ms:content://media/external/file/999",
+                            displayName = newFont.name,
+                            kind = ImportableFileKind.FONT_TTF,
+                            sizeBytes = newFont.length(),
+                            modifiedAtMillis = newFont.lastModified(),
+                            parentDisplayPath = "Downloads",
+                            contentUriString = "content://media/external/file/999"
+                        )
+                    )
+                )
+            }
+            assertTrue(dupOutcome.newlyAddedItems.isEmpty())
+            assertEquals(5, dupOutcome.allItems.size)
+        } finally {
+            sandboxRoot.deleteRecursively()
         }
     }
 

@@ -527,7 +527,7 @@ private fun ZipArchivesTabContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Archives (.zip, .rar, .tar) • ${archives.size}",
+                    text = "Archives (.zip) • ${archives.size}",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = style.ink
@@ -609,7 +609,7 @@ private fun ZipArchivesTabContent(
 
         if (archives.isEmpty()) {
             EmptyImportStateCard(
-                message = "No .zip, .rar, or .tar archive files found in accessible storage.",
+                message = "No .zip archive files found in accessible storage.",
                 showAllFilesCta = !isAllFilesAccessGranted,
                 onRequestAllFilesAccess = onRequestAllFilesAccess,
                 onOpenSystemFilePicker = onOpenSystemFilePicker
@@ -673,7 +673,7 @@ private fun TextFontsTabContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Font Files (.ttf, .otf) • ${fonts.size}",
+                text = "Font Files (.ttf) • ${fonts.size}",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = style.ink
@@ -703,7 +703,7 @@ private fun TextFontsTabContent(
             )
         } else if (fonts.isEmpty()) {
             EmptyImportStateCard(
-                message = "No .ttf or .otf font files found in accessible storage.",
+                message = "No .ttf font files found in accessible storage.",
                 showAllFilesCta = !isAllFilesAccessGranted,
                 onRequestAllFilesAccess = onRequestAllFilesAccess,
                 onOpenSystemFilePicker = onOpenSystemFilePicker
@@ -790,7 +790,7 @@ private fun OnnxModelsTabContent(
 
         if (importContext == UniversalImportContext.FONTS_ONLY) {
             EmptyImportStateCard(
-                message = "Font import mode only imports .ttf / .otf fonts and archives containing fonts. Switch to Text, ZIP, or File.",
+                message = "Font import mode only imports .ttf fonts and .zip archives containing fonts. Switch to Text, ZIP, or File.",
                 showAllFilesCta = false,
                 onRequestAllFilesAccess = onRequestAllFilesAccess,
                 onOpenSystemFilePicker = onOpenSystemFilePicker
@@ -960,11 +960,11 @@ private fun FileBrowserTabContent(
         if (listing.directories.isEmpty() && listing.files.isEmpty()) {
             val emptyHint = when (state.context) {
                 UniversalImportContext.FONTS_ONLY ->
-                    "No folders or files with .ttf, .otf, .zip, .rar, or .tar resources found here."
+                    "No folders or files with .ttf or .zip resources found here."
                 UniversalImportContext.MODELS_ONLY ->
-                    "No folders or files with .onnx, .zip, .rar, or .tar resources found here."
+                    "No folders or files with .onnx or .zip resources found here."
                 UniversalImportContext.ALL ->
-                    "No folders or files with .zip, .rar, .tar, .ttf, .otf, or .onnx resources found here."
+                    "No folders or files with .zip, .ttf, or .onnx resources found here."
             }
             EmptyImportStateCard(
                 message = emptyHint,

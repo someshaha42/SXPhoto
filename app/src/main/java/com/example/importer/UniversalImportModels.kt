@@ -35,18 +35,15 @@ enum class ImportableFileKind(
     MODEL_ONNX("onnx", "ONNX", isModel = true);
 
     companion object {
-        val ALL_ARCHIVE_EXTENSIONS = setOf("zip", "rar", "tar")
-        val STRICT_FONT_EXTENSIONS = setOf("ttf", "otf")
+        val ALL_ARCHIVE_EXTENSIONS = setOf("zip")
+        val STRICT_FONT_EXTENSIONS = setOf("ttf")
         val MODEL_EXTENSIONS = setOf("onnx")
 
         fun fromFileName(fileName: String): ImportableFileKind? {
             val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
             return when (ext) {
                 "zip" -> ARCHIVE_ZIP
-                "rar" -> ARCHIVE_RAR
-                "tar" -> ARCHIVE_TAR
                 "ttf" -> FONT_TTF
-                "otf" -> FONT_OTF
                 "onnx" -> MODEL_ONNX
                 else -> null
             }

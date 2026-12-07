@@ -313,9 +313,9 @@ class UniversalArchiveProcessor(private val context: Context) {
 
         val errorMsg = if (extractedFonts.isEmpty() && extractedOnnx.isEmpty()) {
             when (importContext) {
-                UniversalImportContext.FONTS_ONLY -> "No .ttf or .otf fonts found inside ${archiveItem.displayName}."
+                UniversalImportContext.FONTS_ONLY -> "No .ttf fonts found inside ${archiveItem.displayName}."
                 UniversalImportContext.MODELS_ONLY -> "No .onnx models found inside ${archiveItem.displayName}."
-                UniversalImportContext.ALL -> "No supported .ttf/.otf fonts or .onnx models found inside ${archiveItem.displayName}."
+                UniversalImportContext.ALL -> "No supported .ttf fonts or .onnx models found inside ${archiveItem.displayName}."
             }
         } else {
             null

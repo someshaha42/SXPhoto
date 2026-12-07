@@ -65,7 +65,9 @@ import com.example.importer.UniversalArchiveProcessor
 import com.example.importer.UniversalImportContext
 import com.example.importer.UniversalImportTab
 import com.example.importer.UniversalImportUiState
+import com.example.importer.UniversalScanHistoryRepository
 import com.example.importer.UniversalStorageBrowser
+import kotlinx.coroutines.withContext
 import com.example.export.KotlinExportEngine
 import com.example.model.BackgroundConfig
 import com.example.model.BackgroundMode
@@ -240,10 +242,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val bgInferenceTimeEstimator = BgInferenceTimeEstimator(context)
     val universalArchiveProcessor = UniversalArchiveProcessor(context)
     internal var allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() }
+    internal var scanHistoryRepository = UniversalScanHistoryRepository(context)
     internal var universalStorageBrowser = UniversalStorageBrowser(
         context = context,
         allFilesAccessChecker = { allFilesAccessChecker() }
     )
+    internal var incrementalScanCooldownMs: Long = 30_000L
 
     private val storagePrefs by lazy {
         context.getSharedPreferences("pixelforge_storage_prefs", Context.MODE_PRIVATE)
@@ -454,10 +458,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _universalImportState = MutableStateFlow(UniversalImportUiState())
     val universalImportState: StateFlow<UniversalImportUiState> = _universalImportState.asStateFlow()
 
+    private val cachedScanHistory = MutableStateFlow<List<ImportableFileItem>>(emptyList())
+
     private val _allFilesAccessState = MutableStateFlow(AllFilesAccessUiState())
     val allFilesAccessState: StateFlow<AllFilesAccessUiState> = _allFilesAccessState.asStateFlow()
 
     private var universalScanJob: Job? = null
+    private var universalFileListJob: Job? = null
 
     private val _drawState = MutableStateFlow(DrawToolState())
     val drawState: StateFlow<DrawToolState> = _drawState.asStateFlow()
@@ -539,6 +546,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             syncPinnedFonts()
             refreshDiagnostics(includeDetails = false)
             refreshSavedMedia()
+            loadSavedScanHistoryFromDisk()
+        }
+    }
+
+    private suspend fun loadSavedScanHistoryFromDisk() {
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { scanHistoryRepository.loadSavedHistory() }.getOrElse { emptyList() }
+        }
+        cachedScanHistory.value = saved
+        if (saved.isNotEmpty()) {
+            val current = _universalImportState.value
+            val snap = universalStorageBrowser.buildSnapshotFromItems(
+                items = saved,
+                sortOrder = current.sortOrder,
+                importContext = current.context,
+                isAllFilesAccessGranted = current.isAllFilesAccessGranted
+            )
+            _universalImportState.value = current.copy(
+                archiveItems = snap.archives,
+                fontItems = snap.fonts,
+                onnxItems = snap.onnxModels
+            )
         }
     }
 
@@ -4122,7 +4151,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isAllFilesAccessGranted = false
             )
             if (_universalImportState.value.isVisible && prevState.isGranted) {
-                refreshUniversalImportBrowser()
+                refreshUniversalFileListingOnly()
             }
         }
     }
@@ -4148,21 +4177,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             UniversalImportContext.FONTS_ONLY -> UniversalImportTab.TEXT
             UniversalImportContext.MODELS_ONLY -> UniversalImportTab.ONNX
         }
+        val currentSortOrder = _universalImportState.value.sortOrder
+        val immediateSnap = universalStorageBrowser.buildSnapshotFromItems(
+            items = cachedScanHistory.value,
+            sortOrder = currentSortOrder,
+            importContext = importContext,
+            isAllFilesAccessGranted = granted
+        )
         _universalImportState.value = UniversalImportUiState(
             isVisible = true,
             context = importContext,
             activeTab = initialTab,
-            sortOrder = ArchiveSortOrder.NEW,
+            sortOrder = currentSortOrder,
             isScanning = true,
             isAllFilesAccessGranted = granted,
+            archiveItems = immediateSnap.archives,
+            fontItems = immediateSnap.fonts,
+            onnxItems = immediateSnap.onnxModels,
             selectedItemIds = emptySet()
         )
-        refreshUniversalImportBrowser()
+        loadHistoryAndIncrementalScanIfNeeded()
     }
 
     fun closeUniversalImport() {
         if (_universalImportState.value.isImporting) return
-        universalScanJob?.cancel()
+        universalFileListJob?.cancel()
         _universalImportState.value = _universalImportState.value.copy(
             isVisible = false,
             selectedItemIds = emptySet(),
@@ -4180,21 +4219,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setUniversalImportSortOrder(order: ArchiveSortOrder) {
-        if (_universalImportState.value.sortOrder == order) return
-        _universalImportState.value = _universalImportState.value.copy(
+        val prev = _universalImportState.value
+        if (prev.sortOrder == order) return
+        val reSortedSnap = universalStorageBrowser.buildSnapshotFromItems(
+            items = cachedScanHistory.value,
             sortOrder = order,
-            isScanning = true,
+            importContext = prev.context,
+            isAllFilesAccessGranted = prev.isAllFilesAccessGranted
+        )
+        val comparator = when (order) {
+            ArchiveSortOrder.NEW -> compareByDescending<ImportableFileItem> { it.modifiedAtMillis }
+                .thenBy { it.displayName.lowercase(java.util.Locale.ROOT) }
+            ArchiveSortOrder.OLD -> compareBy<ImportableFileItem> { it.modifiedAtMillis }
+                .thenBy { it.displayName.lowercase(java.util.Locale.ROOT) }
+        }
+        _universalImportState.value = prev.copy(
+            sortOrder = order,
+            archiveItems = reSortedSnap.archives,
+            fontItems = reSortedSnap.fonts,
+            onnxItems = reSortedSnap.onnxModels,
+            fileListing = prev.fileListing.copy(
+                files = prev.fileListing.files.sortedWith(comparator)
+            ),
             statusMessage = null,
             isErrorStatus = false
         )
-        refreshUniversalImportBrowser()
     }
 
     fun navigateToUniversalDirectory(directory: ImportableDirectoryNode) {
         val prev = _universalImportState.value
         val updatedCrumbs = prev.fileListing.breadcrumbs + directory
         _universalImportState.value = prev.copy(
-            isScanning = true,
             fileListing = prev.fileListing.copy(
                 currentDirectory = directory,
                 breadcrumbs = updatedCrumbs
@@ -4202,14 +4257,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             statusMessage = null,
             isErrorStatus = false
         )
-        refreshUniversalImportBrowser()
+        refreshUniversalFileListingOnly()
     }
 
     fun navigateToUniversalBreadcrumb(index: Int) {
         val prev = _universalImportState.value
         val nextCrumbs = if (index < 0) emptyList() else prev.fileListing.breadcrumbs.take(index + 1)
         _universalImportState.value = prev.copy(
-            isScanning = true,
             fileListing = prev.fileListing.copy(
                 currentDirectory = nextCrumbs.lastOrNull(),
                 breadcrumbs = nextCrumbs
@@ -4217,7 +4271,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             statusMessage = null,
             isErrorStatus = false
         )
-        refreshUniversalImportBrowser()
+        refreshUniversalFileListingOnly()
     }
 
     fun navigateUpUniversalDirectory(): Boolean {
@@ -4225,7 +4279,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (prev.fileListing.breadcrumbs.isEmpty()) return false
         val nextCrumbs = prev.fileListing.breadcrumbs.dropLast(1)
         _universalImportState.value = prev.copy(
-            isScanning = true,
             fileListing = prev.fileListing.copy(
                 currentDirectory = nextCrumbs.lastOrNull(),
                 breadcrumbs = nextCrumbs
@@ -4233,8 +4286,98 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             statusMessage = null,
             isErrorStatus = false
         )
-        refreshUniversalImportBrowser()
+        refreshUniversalFileListingOnly()
         return true
+    }
+
+    private fun refreshUniversalFileListingOnly() {
+        universalFileListJob?.cancel()
+        val snapshotState = _universalImportState.value
+        universalFileListJob = viewModelScope.launch {
+            val listing = withContext(Dispatchers.IO) {
+                universalStorageBrowser.listFileDirectory(
+                    targetDirectory = snapshotState.fileListing.currentDirectory,
+                    breadcrumbs = snapshotState.fileListing.breadcrumbs,
+                    importContext = snapshotState.context,
+                    sortOrder = snapshotState.sortOrder
+                )
+            }
+            _universalImportState.value = _universalImportState.value.copy(
+                fileListing = listing
+            )
+        }
+    }
+
+    private fun loadHistoryAndIncrementalScanIfNeeded() {
+        universalScanJob?.cancel()
+        universalScanJob = viewModelScope.launch {
+            val snapshotState = _universalImportState.value
+            val (savedHistory, meta, listing) = withContext(Dispatchers.IO) {
+                val history = scanHistoryRepository.loadSavedHistory()
+                val scanMeta = scanHistoryRepository.getScanMetadata()
+                val dirListing = universalStorageBrowser.listFileDirectory(
+                    targetDirectory = snapshotState.fileListing.currentDirectory,
+                    breadcrumbs = snapshotState.fileListing.breadcrumbs,
+                    importContext = snapshotState.context,
+                    sortOrder = snapshotState.sortOrder
+                )
+                Triple(history, scanMeta, dirListing)
+            }
+
+            cachedScanHistory.value = savedHistory
+            val latestStateAfterLoad = _universalImportState.value
+            val savedSnap = universalStorageBrowser.buildSnapshotFromItems(
+                items = savedHistory,
+                sortOrder = latestStateAfterLoad.sortOrder,
+                importContext = latestStateAfterLoad.context,
+                isAllFilesAccessGranted = allFilesAccessChecker()
+            )
+            _universalImportState.value = latestStateAfterLoad.copy(
+                isAllFilesAccessGranted = savedSnap.isAllFilesAccessGranted,
+                archiveItems = savedSnap.archives,
+                fontItems = savedSnap.fonts,
+                onnxItems = savedSnap.onnxModels,
+                fileListing = listing
+            )
+
+            val now = System.currentTimeMillis()
+            val grantedNow = allFilesAccessChecker()
+            val permissionExpanded = grantedNow && !meta.scannedWithAllFilesAccess
+            val needsInitialScan = !meta.hasCompletedInitialScan
+            val needsIncrementalCheck = meta.hasCompletedInitialScan &&
+                (permissionExpanded || (now - meta.lastIncrementalScanAtMillis) >= incrementalScanCooldownMs)
+
+            if (!needsInitialScan && !needsIncrementalCheck) {
+                _universalImportState.value = _universalImportState.value.copy(isScanning = false)
+                return@launch
+            }
+
+            _universalImportState.value = _universalImportState.value.copy(isScanning = true)
+            val scanResult = withContext(Dispatchers.IO) {
+                if (needsInitialScan) {
+                    universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
+                } else {
+                    universalStorageBrowser.scanIncrementalAndMerge(scanHistoryRepository)
+                }
+            }
+
+            cachedScanHistory.value = scanResult.allItems
+            val currentAfterScan = _universalImportState.value
+            val mergedSnap = universalStorageBrowser.buildSnapshotFromItems(
+                items = scanResult.allItems,
+                sortOrder = currentAfterScan.sortOrder,
+                importContext = currentAfterScan.context,
+                isAllFilesAccessGranted = scanResult.isAllFilesAccessGranted
+            )
+            _universalImportState.value = currentAfterScan.copy(
+                isScanning = false,
+                isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
+                archiveItems = mergedSnap.archives,
+                fontItems = mergedSnap.fonts,
+                onnxItems = mergedSnap.onnxModels,
+                grantedSafFolderCount = mergedSnap.grantedSafFolderCount
+            )
+        }
     }
 
     fun refreshUniversalImportBrowser() {
@@ -4243,25 +4386,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         universalScanJob = viewModelScope.launch {
             _universalImportState.value = _universalImportState.value.copy(isScanning = true)
             val result = withContext(Dispatchers.IO) {
-                val flat = universalStorageBrowser.scanFlatCollections(
-                    sortOrder = snapshotState.sortOrder,
-                    importContext = snapshotState.context
-                )
+                val meta = scanHistoryRepository.getScanMetadata()
+                val scanResult = if (!meta.hasCompletedInitialScan) {
+                    universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
+                } else {
+                    universalStorageBrowser.scanIncrementalAndMerge(scanHistoryRepository)
+                }
                 val listing = universalStorageBrowser.listFileDirectory(
                     targetDirectory = snapshotState.fileListing.currentDirectory,
                     breadcrumbs = snapshotState.fileListing.breadcrumbs,
                     importContext = snapshotState.context,
                     sortOrder = snapshotState.sortOrder
                 )
-                flat to listing
+                scanResult to listing
             }
-            _universalImportState.value = _universalImportState.value.copy(
+            cachedScanHistory.value = result.first.allItems
+            val currentState = _universalImportState.value
+            val mergedSnap = universalStorageBrowser.buildSnapshotFromItems(
+                items = result.first.allItems,
+                sortOrder = currentState.sortOrder,
+                importContext = currentState.context,
+                isAllFilesAccessGranted = result.first.isAllFilesAccessGranted
+            )
+            _universalImportState.value = currentState.copy(
                 isScanning = false,
-                isAllFilesAccessGranted = result.first.isAllFilesAccessGranted,
-                archiveItems = result.first.archives,
-                fontItems = result.first.fonts,
-                onnxItems = result.first.onnxModels,
-                grantedSafFolderCount = result.first.grantedSafFolderCount,
+                isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
+                archiveItems = mergedSnap.archives,
+                fontItems = mergedSnap.fonts,
+                onnxItems = mergedSnap.onnxModels,
+                grantedSafFolderCount = mergedSnap.grantedSafFolderCount,
                 fileListing = result.second
             )
         }
@@ -4327,7 +4480,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Handles multi-selected URIs from Google's native system file picker (OpenMultipleDocuments).
-     * Strictly filters supported formats (.zip, .rar, .tar, .ttf, .otf, .onnx) and copies read-only
+     * Strictly filters supported formats (.zip, .ttf, .onnx) and copies read-only
      * into app-managed storage without altering original user files.
      */
     fun importFromSystemFilePickerUris(uris: List<Uri>) {
@@ -4372,9 +4525,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
             if (resolved.first.isEmpty()) {
                 val allowedLabel = when (importContext) {
-                    UniversalImportContext.FONTS_ONLY -> ".ttf, .otf, .zip, .rar, .tar"
-                    UniversalImportContext.MODELS_ONLY -> ".onnx, .zip, .rar, .tar"
-                    UniversalImportContext.ALL -> ".zip, .rar, .tar, .ttf, .otf, .onnx"
+                    UniversalImportContext.FONTS_ONLY -> ".ttf, .zip"
+                    UniversalImportContext.MODELS_ONLY -> ".onnx, .zip"
+                    UniversalImportContext.ALL -> ".zip, .ttf, .onnx"
                 }
                 val err = "No supported files ($allowedLabel) in selection."
                 _universalImportState.value = _universalImportState.value.copy(
@@ -4566,7 +4719,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 item.kind.isFont -> {
                     if (importContext == UniversalImportContext.MODELS_ONLY) {
                         return SingleImportOutcome(
-                            errorMessage = "Font files (.ttf / .otf) cannot be imported in Model mode."
+                            errorMessage = "Font files (.ttf) cannot be imported in Model mode."
                         )
                     }
                     val progress = if (item.filePath != null) {

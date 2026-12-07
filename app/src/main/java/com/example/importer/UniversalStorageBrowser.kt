@@ -18,6 +18,14 @@ data class UniversalStorageSnapshot(
     val grantedSafFolderCount: Int = 0
 )
 
+data class IncrementalScanResult(
+    val allItems: List<ImportableFileItem> = emptyList(),
+    val newlyAddedItems: List<ImportableFileItem> = emptyList(),
+    val isAllFilesAccessGranted: Boolean = false,
+    val scannedDirs: Int = 0,
+    val skippedDirs: Int = 0
+)
+
 /**
  * Device-wide direct shared-storage scanner (`MANAGE_EXTERNAL_STORAGE` + `java.io.File`) and
  * recursive directory browser.
@@ -27,7 +35,7 @@ data class UniversalStorageSnapshot(
  * Handles inaccessible directories, permission errors, symbolic links, and unavailable volumes
  * safely without terminating discovery, and deduplicates by canonical path and media fingerprint.
  *
- * Strictly read-only on source storage: never modifies, renames, moves, or deletes original files.
+ * Strictly scans only `.zip`, `.ttf`, and `.onnx` files and is strictly read-only on source storage.
  */
 class UniversalStorageBrowser(
     private val context: Context,
@@ -35,19 +43,289 @@ class UniversalStorageBrowser(
     private val customRootsProvider: (() -> List<File>)? = null
 ) {
 
+    @Volatile
+    var fullScanCount: Int = 0
+        private set
+
+    @Volatile
+    var incrementalScanCount: Int = 0
+        private set
+
+    @Volatile
+    var lastScannedDirCount: Int = 0
+        private set
+
+    @Volatile
+    var lastSkippedDirCount: Int = 0
+        private set
+
     companion object {
         private const val MAX_SCAN_DEPTH = 32
         private val ARCHIVE_EXTS = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS
         private val FONT_EXTS = ImportableFileKind.STRICT_FONT_EXTENSIONS
         private val MODEL_EXTS = ImportableFileKind.MODEL_EXTENSIONS
+        private val ALL_SUPPORTED_EXTS = ARCHIVE_EXTS + FONT_EXTS + MODEL_EXTS
         private val SKIP_SYSTEM_DIRS = setOf(".thumbnails", ".trash", ".trashed", "lost.dir")
         private val PROTECTED_ANDROID_SUBDIRS = setOf("data", "obb")
+    }
+
+    fun buildSnapshotFromItems(
+        items: List<ImportableFileItem>,
+        sortOrder: ArchiveSortOrder,
+        importContext: UniversalImportContext,
+        isAllFilesAccessGranted: Boolean = customRootsProvider != null || allFilesAccessChecker()
+    ): UniversalStorageSnapshot {
+        val comparator = itemComparator(sortOrder)
+        val filtered = items.filter { item ->
+            ImportableFileKind.fromFileName(item.displayName) != null
+        }
+        val archives = filtered.filter { it.kind == ImportableFileKind.ARCHIVE_ZIP }.sortedWith(comparator)
+        val fonts = if (importContext == UniversalImportContext.MODELS_ONLY) {
+            emptyList()
+        } else {
+            filtered.filter { it.kind == ImportableFileKind.FONT_TTF }.sortedWith(comparator)
+        }
+        val onnxModels = if (importContext == UniversalImportContext.FONTS_ONLY) {
+            emptyList()
+        } else {
+            filtered.filter { it.kind == ImportableFileKind.MODEL_ONNX }.sortedWith(comparator)
+        }
+        return UniversalStorageSnapshot(
+            archives = archives,
+            fonts = fonts,
+            onnxModels = onnxModels,
+            isAllFilesAccessGranted = isAllFilesAccessGranted,
+            grantedSafFolderCount = 0
+        )
+    }
+
+    suspend fun scanInitialAndSave(
+        historyRepository: UniversalScanHistoryRepository
+    ): IncrementalScanResult {
+        fullScanCount++
+        val now = System.currentTimeMillis()
+        val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
+        val collectedById = LinkedHashMap<String, ImportableFileItem>()
+        val visitedCanonicalDirs = HashSet<String>()
+        val seenCanonicalPaths = HashSet<String>()
+        val recordedWatermarks = mutableListOf<ScanDirectoryWatermarkEntity>()
+
+        for (volumeRoot in resolveStorageRoots(allFilesGranted)) {
+            collectFilesRecursive(
+                dir = volumeRoot.file,
+                displayPrefix = volumeRoot.label,
+                allowedExts = ALL_SUPPORTED_EXTS,
+                depth = 0,
+                visitedCanonicalDirs = visitedCanonicalDirs,
+                seenCanonicalFiles = seenCanonicalPaths,
+                out = collectedById,
+                watermarkOut = recordedWatermarks,
+                scanTimestampMillis = now
+            )
+        }
+
+        var maxMediaSec = 0L
+        if (customRootsProvider == null && !allFilesGranted) {
+            maxMediaSec = queryMediaStoreItems(
+                allowedExts = ALL_SUPPORTED_EXTS,
+                seenCanonicalPaths = seenCanonicalPaths,
+                existingItems = collectedById.values,
+                out = collectedById,
+                minModifiedSec = 0L
+            )
+        }
+
+        val mergeResult = historyRepository.mergeDiscoveredItems(
+            discovered = collectedById.values.toList(),
+            nowMillis = now
+        )
+        historyRepository.saveDirectoryWatermarks(recordedWatermarks)
+        historyRepository.saveScanMetadata(
+            ScanMetadataEntity(
+                hasCompletedInitialScan = true,
+                lastFullScanAtMillis = now,
+                lastIncrementalScanAtMillis = now,
+                lastMediaStoreModifiedSec = maxMediaSec,
+                scannedWithAllFilesAccess = allFilesGranted
+            )
+        )
+
+        lastScannedDirCount = recordedWatermarks.size
+        lastSkippedDirCount = 0
+
+        return IncrementalScanResult(
+            allItems = mergeResult.allItems,
+            newlyAddedItems = mergeResult.newlyAddedItems,
+            isAllFilesAccessGranted = allFilesGranted,
+            scannedDirs = recordedWatermarks.size,
+            skippedDirs = 0
+        )
+    }
+
+    suspend fun scanIncrementalAndMerge(
+        historyRepository: UniversalScanHistoryRepository
+    ): IncrementalScanResult {
+        incrementalScanCount++
+        val now = System.currentTimeMillis()
+        val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
+        val existingItems = historyRepository.loadSavedHistory()
+        val watermarks = historyRepository.getDirectoryWatermarks()
+        val prevMeta = historyRepository.getScanMetadata()
+
+        if (!prevMeta.hasCompletedInitialScan && watermarks.isEmpty()) {
+            return scanInitialAndSave(historyRepository)
+        }
+
+        val knownCanonicalFiles = HashSet<String>().apply {
+            for (item in existingItems) {
+                val path = item.filePath ?: item.id.takeIf { it.startsWith("file:") }?.removePrefix("file:")
+                if (!path.isNullOrBlank()) {
+                    add(safeCanonicalPath(File(path)))
+                }
+            }
+        }
+        val visitedCanonicalDirs = HashSet<String>()
+        val newlyDiscovered = LinkedHashMap<String, ImportableFileItem>()
+        val updatedWatermarks = LinkedHashMap<String, ScanDirectoryWatermarkEntity>()
+        var scannedDirs = 0
+        var skippedDirs = 0
+
+        // 1. Check storage roots in case a new volume/root appeared that wasn't tracked yet
+        for (volumeRoot in resolveStorageRoots(allFilesGranted)) {
+            val rootCanon = safeCanonicalPath(volumeRoot.file)
+            if (!watermarks.containsKey(rootCanon) && !visitedCanonicalDirs.contains(rootCanon)) {
+                val rootWm = mutableListOf<ScanDirectoryWatermarkEntity>()
+                collectFilesRecursive(
+                    dir = volumeRoot.file,
+                    displayPrefix = volumeRoot.label,
+                    allowedExts = ALL_SUPPORTED_EXTS,
+                    depth = 0,
+                    visitedCanonicalDirs = visitedCanonicalDirs,
+                    seenCanonicalFiles = knownCanonicalFiles,
+                    out = newlyDiscovered,
+                    watermarkOut = rootWm,
+                    scanTimestampMillis = now
+                )
+                scannedDirs += rootWm.size
+                rootWm.forEach { updatedWatermarks[it.canonicalDirPath] = it }
+            }
+        }
+
+        // 2. Incrementally check known directories via directory mtime watermark
+        for ((canonDirPath, storedWatermark) in watermarks) {
+            if (visitedCanonicalDirs.contains(canonDirPath)) continue
+            val dir = File(canonDirPath)
+            if (!isAccessibleDirectory(dir)) continue
+
+            val currentStamp = readDirModificationStamp(dir)
+            if (currentStamp > 0L && currentStamp == storedWatermark.lastModifiedMillis) {
+                skippedDirs++
+                continue
+            }
+
+            visitedCanonicalDirs.add(canonDirPath)
+            scannedDirs++
+            val children = safeListFiles(dir)
+            if (children != null) {
+                for (child in children) {
+                    runCatching {
+                        val name = child.name
+                        if (name.startsWith(".")) return@runCatching
+                        if (child.isDirectory) {
+                            if (isSymbolicLinkSafe(child) || isRestrictedOrHiddenDir(child)) return@runCatching
+                            val subCanon = safeCanonicalPath(child)
+                            if (!watermarks.containsKey(subCanon) && !visitedCanonicalDirs.contains(subCanon)) {
+                                val nextPrefix = if (storedWatermark.displayPrefix.isBlank()) name else "${storedWatermark.displayPrefix}/$name"
+                                val subWatermarks = mutableListOf<ScanDirectoryWatermarkEntity>()
+                                collectFilesRecursive(
+                                    dir = child,
+                                    displayPrefix = nextPrefix,
+                                    allowedExts = ALL_SUPPORTED_EXTS,
+                                    depth = 1,
+                                    visitedCanonicalDirs = visitedCanonicalDirs,
+                                    seenCanonicalFiles = knownCanonicalFiles,
+                                    out = newlyDiscovered,
+                                    watermarkOut = subWatermarks,
+                                    scanTimestampMillis = now
+                                )
+                                scannedDirs += subWatermarks.size
+                                subWatermarks.forEach { updatedWatermarks[it.canonicalDirPath] = it }
+                            }
+                        } else if (child.isFile && child.canRead()) {
+                            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                            if (ext !in ALL_SUPPORTED_EXTS) return@runCatching
+                            val kind = ImportableFileKind.fromFileName(name) ?: return@runCatching
+                            val canonFile = safeCanonicalPath(child)
+                            if (!knownCanonicalFiles.add(canonFile)) return@runCatching
+                            val key = "file:$canonFile"
+                            newlyDiscovered[key] = ImportableFileItem(
+                                id = key,
+                                displayName = name,
+                                kind = kind,
+                                sizeBytes = child.length().coerceAtLeast(0L),
+                                modifiedAtMillis = child.lastModified().coerceAtLeast(0L),
+                                parentDisplayPath = storedWatermark.displayPrefix.ifBlank { "Storage" },
+                                filePath = child.absolutePath
+                            )
+                        }
+                    }
+                }
+            }
+            updatedWatermarks[canonDirPath] = storedWatermark.copy(
+                lastModifiedMillis = currentStamp,
+                scannedAtMillis = now
+            )
+        }
+
+        // 3. Incremental MediaStore delta check when scoped storage fallback applies
+        var maxMediaSec = prevMeta.lastMediaStoreModifiedSec
+        if (customRootsProvider == null && !allFilesGranted) {
+            val deltaMinSec = (prevMeta.lastMediaStoreModifiedSec - 5L).coerceAtLeast(0L)
+            val observedSec = queryMediaStoreItems(
+                allowedExts = ALL_SUPPORTED_EXTS,
+                seenCanonicalPaths = knownCanonicalFiles,
+                existingItems = existingItems + newlyDiscovered.values,
+                out = newlyDiscovered,
+                minModifiedSec = deltaMinSec
+            )
+            if (observedSec > maxMediaSec) {
+                maxMediaSec = observedSec
+            }
+        }
+
+        val mergeResult = historyRepository.mergeDiscoveredItems(
+            discovered = newlyDiscovered.values.toList(),
+            nowMillis = now
+        )
+        if (updatedWatermarks.isNotEmpty()) {
+            historyRepository.saveDirectoryWatermarks(updatedWatermarks.values.toList())
+        }
+        historyRepository.saveScanMetadata(
+            prevMeta.copy(
+                hasCompletedInitialScan = true,
+                lastIncrementalScanAtMillis = now,
+                lastMediaStoreModifiedSec = maxMediaSec,
+                scannedWithAllFilesAccess = allFilesGranted
+            )
+        )
+
+        lastScannedDirCount = scannedDirs
+        lastSkippedDirCount = skippedDirs
+
+        return IncrementalScanResult(
+            allItems = mergeResult.allItems,
+            newlyAddedItems = mergeResult.newlyAddedItems,
+            isAllFilesAccessGranted = allFilesGranted,
+            scannedDirs = scannedDirs,
+            skippedDirs = skippedDirs
+        )
     }
 
     fun scanFlatCollections(
         sortOrder: ArchiveSortOrder,
         importContext: UniversalImportContext
     ): UniversalStorageSnapshot {
+        fullScanCount++
         val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
         val allowedArchives = ARCHIVE_EXTS
         val allowedFonts = if (importContext == UniversalImportContext.MODELS_ONLY) {
@@ -90,12 +368,7 @@ class UniversalStorageBrowser(
         }
 
         val allItems = collectedById.values.toList()
-        val comparator = when (sortOrder) {
-            ArchiveSortOrder.NEW -> compareByDescending<ImportableFileItem> { it.modifiedAtMillis }
-                .thenBy { it.displayName.lowercase(Locale.ROOT) }
-            ArchiveSortOrder.OLD -> compareBy<ImportableFileItem> { it.modifiedAtMillis }
-                .thenBy { it.displayName.lowercase(Locale.ROOT) }
-        }
+        val comparator = itemComparator(sortOrder)
 
         val archives = allItems.filter { it.kind.isArchive }.sortedWith(comparator)
         val fonts = allItems.filter { it.kind.isFont }.sortedWith(comparator)
@@ -438,13 +711,24 @@ class UniversalStorageBrowser(
         depth: Int,
         visitedCanonicalDirs: MutableSet<String>,
         seenCanonicalFiles: MutableSet<String>,
-        out: LinkedHashMap<String, ImportableFileItem>
+        out: LinkedHashMap<String, ImportableFileItem>,
+        watermarkOut: MutableList<ScanDirectoryWatermarkEntity>? = null,
+        scanTimestampMillis: Long = System.currentTimeMillis()
     ) {
         if (depth > MAX_SCAN_DEPTH) return
         if (depth > 0 && isSymbolicLinkSafe(dir)) return
         val canonicalDir = safeCanonicalPath(dir)
         if (!visitedCanonicalDirs.add(canonicalDir)) return
         val children = safeListFiles(dir) ?: return
+
+        watermarkOut?.add(
+            ScanDirectoryWatermarkEntity(
+                canonicalDirPath = canonicalDir,
+                displayPrefix = displayPrefix.ifBlank { "Storage" },
+                lastModifiedMillis = readDirModificationStamp(dir),
+                scannedAtMillis = scanTimestampMillis
+            )
+        )
 
         for (child in children) {
             runCatching {
@@ -461,7 +745,9 @@ class UniversalStorageBrowser(
                         depth = depth + 1,
                         visitedCanonicalDirs = visitedCanonicalDirs,
                         seenCanonicalFiles = seenCanonicalFiles,
-                        out = out
+                        out = out,
+                        watermarkOut = watermarkOut,
+                        scanTimestampMillis = scanTimestampMillis
                     )
                 } else if (child.isFile && child.canRead()) {
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -481,6 +767,15 @@ class UniversalStorageBrowser(
                     )
                 }
             }
+        }
+    }
+
+    private fun readDirModificationStamp(dir: File): Long {
+        return runCatching {
+            val instant = Files.getLastModifiedTime(dir.toPath()).toInstant()
+            instant.epochSecond * 1_000_000_000L + instant.nano
+        }.getOrElse {
+            dir.lastModified().coerceAtLeast(0L) * 1_000_000L
         }
     }
 
@@ -515,9 +810,11 @@ class UniversalStorageBrowser(
         allowedExts: Set<String>,
         seenCanonicalPaths: MutableSet<String>,
         existingItems: Collection<ImportableFileItem>,
-        out: LinkedHashMap<String, ImportableFileItem>
-    ) {
-        if (allowedExts.isEmpty()) return
+        out: LinkedHashMap<String, ImportableFileItem>,
+        minModifiedSec: Long = 0L
+    ): Long {
+        if (allowedExts.isEmpty()) return minModifiedSec
+        var maxObservedModSec = minModifiedSec
         val uris = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
@@ -533,14 +830,29 @@ class UniversalStorageBrowser(
             @Suppress("DEPRECATION")
             MediaStore.MediaColumns.DATA
         )
+        val selection = if (minModifiedSec > 0L) {
+            "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?"
+        } else {
+            null
+        }
+        val selectionArgs = if (minModifiedSec > 0L) {
+            arrayOf(minModifiedSec.toString())
+        } else {
+            null
+        }
         val seenMediaFingerprints = HashSet<String>().apply {
             for (item in existingItems) {
                 add("${item.displayName.lowercase(Locale.ROOT)}:${item.sizeBytes}:${item.modifiedAtMillis / 1000L}")
             }
         }
+        val seenExistingIds = HashSet<String>().apply {
+            for (item in existingItems) {
+                add(item.id)
+            }
+        }
         for (baseUri in uris) {
             runCatching {
-                context.contentResolver.query(baseUri, projection, null, null, null)?.use { cursor ->
+                context.contentResolver.query(baseUri, projection, selection, selectionArgs, null)?.use { cursor ->
                     val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
@@ -553,6 +865,9 @@ class UniversalStorageBrowser(
                         val rowId = if (idIdx >= 0) cursor.getLong(idIdx) else continue
                         val name = if (nameIdx >= 0) cursor.getString(nameIdx) else continue
                         if (name.isNullOrBlank()) continue
+                        val modSecVal = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx).coerceAtLeast(0L) else 0L
+                        if (modSecVal > maxObservedModSec) maxObservedModSec = modSecVal
+
                         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         if (ext !in allowedExts) continue
                         val kind = ImportableFileKind.fromFileName(name) ?: continue
@@ -583,17 +898,16 @@ class UniversalStorageBrowser(
 
                         val contentUri = ContentUris.withAppendedId(baseUri, rowId)
                         val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
-                        val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx).coerceAtLeast(0L) else 0L
                         val relPath = if (relIdx >= 0) cursor.getString(relIdx)?.trimEnd('/') else null
-                        val fingerprint = "${name.lowercase(Locale.ROOT)}:$size:$modSec"
+                        val fingerprint = "${name.lowercase(Locale.ROOT)}:$size:$modSecVal"
                         val key = "ms:$contentUri"
-                        if (seenMediaFingerprints.add(fingerprint) && !out.containsKey(key)) {
+                        if (seenMediaFingerprints.add(fingerprint) && !seenExistingIds.contains(key) && !out.containsKey(key)) {
                             out[key] = ImportableFileItem(
                                 id = key,
                                 displayName = name,
                                 kind = kind,
                                 sizeBytes = size,
-                                modifiedAtMillis = modSec * 1000L,
+                                modifiedAtMillis = modSecVal * 1000L,
                                 parentDisplayPath = relPath?.ifBlank { null } ?: "Downloads",
                                 contentUriString = contentUri.toString()
                             )
@@ -602,15 +916,19 @@ class UniversalStorageBrowser(
                 }
             }
         }
+        return maxObservedModSec
     }
 
-    private fun sortItems(items: List<ImportableFileItem>, sortOrder: ArchiveSortOrder): List<ImportableFileItem> {
-        val comparator = when (sortOrder) {
+    private fun itemComparator(sortOrder: ArchiveSortOrder): Comparator<ImportableFileItem> {
+        return when (sortOrder) {
             ArchiveSortOrder.NEW -> compareByDescending<ImportableFileItem> { it.modifiedAtMillis }
                 .thenBy { it.displayName.lowercase(Locale.ROOT) }
             ArchiveSortOrder.OLD -> compareBy<ImportableFileItem> { it.modifiedAtMillis }
                 .thenBy { it.displayName.lowercase(Locale.ROOT) }
         }
-        return items.sortedWith(comparator)
+    }
+
+    private fun sortItems(items: List<ImportableFileItem>, sortOrder: ArchiveSortOrder): List<ImportableFileItem> {
+        return items.sortedWith(itemComparator(sortOrder))
     }
 }
