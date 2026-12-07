@@ -3,11 +3,17 @@
     <string name="universal_import_title">Import</string>
     <string name="universal_import_close">Close</string>
     <string name="universal_import_refresh">Refresh</string>
-    <string name="universal_import_add_folder">Add Folder Access</string>
-    <string name="universal_import_grant_folder_cta">Grant Folder Access</string>
+    <string name="universal_import_system_picker">System File Picker</string>
+    <string name="universal_import_allow_all_files">Allow All Files Access</string>
     <string name="universal_import_sort_menu">Sort Archives</string>
     <string name="universal_import_up">Parent Folder</string>
     <string name="universal_import_context_all">Fonts &amp; Models</string>
     <string name="universal_import_context_fonts">Fonts</string>
     <string name="universal_import_context_models">ONNX Models</string>
+    <string name="all_files_dialog_title">All Files Access Required</string>
+    <string name="all_files_dialog_revoked_title">All Files Access Revoked</string>
+    <string name="all_files_dialog_message">Allow All Files Access in Android Settings so PixelForge can scan shared storage read-only for .zip, .rar, .tar, .ttf, .otf, and .onnx files. Original files are never modified.</string>
+    <string name="all_files_dialog_revoked_message">All Files Access permission was turned off. Re-enable it in Android Settings to continue scanning shared storage for archives, fonts, and ONNX models.</string>
+    <string name="all_files_dialog_allow">Open Settings</string>
+    <string name="all_files_dialog_not_now">Not Now</string>
 </resources>

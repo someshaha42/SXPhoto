@@ -13,16 +13,18 @@ import java.util.Locale
 data class UniversalStorageSnapshot(
     val archives: List<ImportableFileItem> = emptyList(),
     val fonts: List<ImportableFileItem> = emptyList(),
+    val onnxModels: List<ImportableFileItem> = emptyList(),
+    val isAllFilesAccessGranted: Boolean = false,
     val grantedSafFolderCount: Int = 0
 )
 
 /**
- * In-app Scoped Storage + Storage Access Framework (SAF tree) scanner and recursive directory browser.
- * Never launches external file manager apps; presents all files and recursively filtered relevant folders
- * cleanly inside PixelForge.
+ * In-app direct shared-storage scanner (`MANAGE_EXTERNAL_STORAGE` + `java.io.File`) and recursive directory browser.
+ * Read-only on source storage: never modifies, renames, moves, or deletes original files.
  */
 class UniversalStorageBrowser(
     private val context: Context,
+    private val allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() },
     private val customRootsProvider: (() -> List<File>)? = null
 ) {
 
@@ -30,29 +32,37 @@ class UniversalStorageBrowser(
         private const val MAX_SCAN_DEPTH = 16
         private val ARCHIVE_EXTS = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS
         private val FONT_EXTS = ImportableFileKind.STRICT_FONT_EXTENSIONS
-        private val SKIP_SYSTEM_DIRS = setOf("android", ".thumbnails", ".trash", ".trashed", "lost.dir")
+        private val MODEL_EXTS = ImportableFileKind.MODEL_EXTENSIONS
+        private val SKIP_SYSTEM_DIRS = setOf(".thumbnails", ".trash", ".trashed", "lost.dir")
     }
 
     fun scanFlatCollections(
         sortOrder: ArchiveSortOrder,
         importContext: UniversalImportContext
     ): UniversalStorageSnapshot {
+        val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
         val allowedArchives = ARCHIVE_EXTS
         val allowedFonts = if (importContext == UniversalImportContext.MODELS_ONLY) {
             emptySet()
         } else {
             FONT_EXTS
         }
+        val allowedModels = if (importContext == UniversalImportContext.FONTS_ONLY) {
+            emptySet()
+        } else {
+            MODEL_EXTS
+        }
+        val combinedAllowed = allowedArchives + allowedFonts + allowedModels
 
         val collectedById = LinkedHashMap<String, ImportableFileItem>()
         val seenCanonicalPaths = HashSet<String>()
 
-        // 1. Scan directly readable filesystem roots
-        for (root in resolveFileRoots()) {
+        // 1. Direct shared storage scan via native File API (primary when All Files Access is granted)
+        for (root in resolveFileRoots(allFilesGranted)) {
             collectFilesRecursive(
                 dir = root,
                 displayPrefix = displayRootLabel(root),
-                allowedExts = allowedArchives + allowedFonts,
+                allowedExts = combinedAllowed,
                 depth = 0,
                 visitedCanonicalDirs = HashSet(),
                 seenCanonicalFiles = seenCanonicalPaths,
@@ -60,24 +70,24 @@ class UniversalStorageBrowser(
             )
         }
 
-        // 2. Scan persisted SAF tree roots granted by the user
+        // 2. Include any previously persisted SAF trees if present
         val persistedSafTrees = persistedSafRootNodes()
         for (safRoot in persistedSafTrees) {
             collectSafFilesRecursive(
                 treeUri = Uri.parse(safRoot.treeUriString!!),
                 documentId = safRoot.documentId!!,
                 displayPrefix = safRoot.displayPath,
-                allowedExts = allowedArchives + allowedFonts,
+                allowedExts = combinedAllowed,
                 depth = 0,
                 visitedDocIds = HashSet(),
                 out = collectedById
             )
         }
 
-        // 3. Query MediaStore readable entries when using real Android storage roots
+        // 3. Fallback MediaStore query (useful when All Files Access is denied/revoked on real device)
         if (customRootsProvider == null) {
             queryMediaStoreItems(
-                allowedExts = allowedArchives + allowedFonts,
+                allowedExts = combinedAllowed,
                 seenCanonicalPaths = seenCanonicalPaths,
                 out = collectedById
             )
@@ -93,10 +103,13 @@ class UniversalStorageBrowser(
 
         val archives = allItems.filter { it.kind.isArchive }.sortedWith(comparator)
         val fonts = allItems.filter { it.kind.isFont }.sortedWith(comparator)
+        val onnxModels = allItems.filter { it.kind.isModel }.sortedWith(comparator)
 
         return UniversalStorageSnapshot(
             archives = archives,
             fonts = fonts,
+            onnxModels = onnxModels,
+            isAllFilesAccessGranted = allFilesGranted,
             grantedSafFolderCount = persistedSafTrees.size
         )
     }
@@ -115,7 +128,7 @@ class UniversalStorageBrowser(
             val seenIds = HashSet<String>()
             val relevanceCache = HashMap<String, Boolean>()
 
-            val fsRoots = resolveFileRoots()
+            val fsRoots = resolveFileRoots(customRootsProvider != null || allFilesAccessChecker())
             if (fsRoots.size == 1 && customRootsProvider == null) {
                 // Single Internal Storage root: expose relevant immediate directories/files inside it directly
                 val primary = fsRoots.first()
@@ -201,15 +214,29 @@ class UniversalStorageBrowser(
         )
     }
 
-    private fun resolveFileRoots(): List<File> {
+    private fun resolveFileRoots(allFilesGranted: Boolean): List<File> {
         val raw = if (customRootsProvider != null) {
             customRootsProvider.invoke()
         } else {
             buildList {
-                runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let { add(it) }
-                runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { add(it) }
-                runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }.getOrNull()?.let { add(it) }
-                context.getExternalFilesDir(null)?.let { add(it) }
+                if (allFilesGranted) {
+                    runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let { add(it) }
+                    // Also discover any secondary mounted volumes (e.g., SD card) if readable
+                    runCatching { context.getExternalFilesDirs(null) }.getOrNull()?.forEach { appExtDir ->
+                        val abs = appExtDir?.absolutePath ?: return@forEach
+                        val androidMarker = "${File.separator}Android${File.separator}data${File.separator}"
+                        val idx = abs.indexOf(androidMarker)
+                        if (idx > 0) {
+                            add(File(abs.substring(0, idx)))
+                        }
+                    }
+                } else {
+                    runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }
+                        .getOrNull()?.let { add(it) }
+                    runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }
+                        .getOrNull()?.let { add(it) }
+                    context.getExternalFilesDir(null)?.let { add(it) }
+                }
             }
         }
 
@@ -265,7 +292,7 @@ class UniversalStorageBrowser(
             val name = child.name
             if (name.startsWith(".")) continue
             if (child.isDirectory) {
-                if (name.lowercase(Locale.ROOT) in SKIP_SYSTEM_DIRS && parentDisplay == "Internal Storage") {
+                if (isRestrictedOrHiddenDir(child, depth = if (parentDisplay == "Internal Storage") 0 else 1)) {
                     continue
                 }
                 val canonical = runCatching { child.canonicalPath }.getOrElse { child.absolutePath }
@@ -331,7 +358,7 @@ class UniversalStorageBrowser(
             val name = child.name
             if (name.startsWith(".")) continue
             if (child.isDirectory) {
-                if (depth == 0 && name.lowercase(Locale.ROOT) in SKIP_SYSTEM_DIRS) continue
+                if (isRestrictedOrHiddenDir(child, depth)) continue
                 if (hasRelevantLocalDescendant(child, allowedExts, depth + 1, visited, cache)) {
                     cache[canonical] = true
                     return true
@@ -360,7 +387,7 @@ class UniversalStorageBrowser(
             val name = child.name
             if (name.startsWith(".")) continue
             if (child.isDirectory) {
-                if (depth == 0 && name.lowercase(Locale.ROOT) in SKIP_SYSTEM_DIRS) continue
+                if (isRestrictedOrHiddenDir(child, depth)) continue
                 val nextPrefix = if (displayPrefix.isBlank()) name else "$displayPrefix/$name"
                 collectFilesRecursive(
                     dir = child,
@@ -389,6 +416,19 @@ class UniversalStorageBrowser(
                 )
             }
         }
+    }
+
+    private fun isRestrictedOrHiddenDir(dir: File, depth: Int): Boolean {
+        val lowerName = dir.name.lowercase(Locale.ROOT)
+        if (lowerName in SKIP_SYSTEM_DIRS) return true
+        // Skip Android/data and Android/obb which are protected on modern Android, while keeping Android/media if any
+        val parentLower = dir.parentFile?.name?.lowercase(Locale.ROOT)
+        if (parentLower == "android" && (lowerName == "data" || lowerName == "obb")) return true
+        if (depth == 0 && lowerName == "android") {
+            val mediaChild = File(dir, "media")
+            if (!mediaChild.exists()) return true
+        }
+        return false
     }
 
     private fun persistedSafRootNodes(): List<ImportableDirectoryNode> {

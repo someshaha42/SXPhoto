@@ -6,9 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
+import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,6 +28,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppThemeMode
+import com.example.importer.AllFilesAccessHelper
 import com.example.importer.UniversalImportContext
 import com.example.ui.StudioViewModel
 import com.example.ui.components.FontLibrarySheet
@@ -64,6 +66,8 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 viewModel.flushAutoSave()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.recheckAllFilesAccessPermission()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -83,6 +87,7 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
 
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val universalImportState by viewModel.universalImportState.collectAsStateWithLifecycle()
+    val allFilesAccessState by viewModel.allFilesAccessState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -111,11 +116,25 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         if (uri != null) viewModel.applyBackgroundImageFromUri(uri)
     }
 
-    // Optional SAF folder access grant invoked only inside our in-app browser when user adds a folder
-    val safFolderAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = OpenDocumentTree()
-    ) { treeUri ->
-        if (treeUri != null) viewModel.onSafTreeGranted(treeUri)
+    // Google's native system file picker (DocumentsUI) with multi-select for .zip/.rar/.tar/.ttf/.otf/.onnx
+    val systemMultiFilePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFromSystemFilePickerUris(uris)
+        }
+    }
+
+    // Android 16 All Files Access settings launcher
+    val allFilesAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = StartActivityForResult()
+    ) {
+        viewModel.recheckAllFilesAccessPermission()
+    }
+
+    val launchAllFilesSettings = {
+        viewModel.onAllFilesAccessSettingsLaunched()
+        allFilesAccessLauncher.launch(AllFilesAccessHelper.buildManageAllFilesSettingsIntent(context))
     }
 
     val isSystemDark = isSystemInDarkTheme()
@@ -135,6 +154,9 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     projects = projects,
                     statusBanner = statusBanner,
                     themeMode = settings.themeMode,
+                    allFilesAccessState = allFilesAccessState,
+                    onRequestAllFilesAccess = launchAllFilesSettings,
+                    onDismissAllFilesPrompt = { viewModel.dismissAllFilesAccessPrompt() },
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearBanner = { viewModel.clearBanner() },
                     onImportClick = { viewModel.openUniversalImport(UniversalImportContext.ALL) },
@@ -246,7 +268,12 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
             onNavigateBreadcrumb = { viewModel.navigateToUniversalBreadcrumb(it) },
             onNavigateUpDirectory = { viewModel.navigateUpUniversalDirectory() },
             onImportItem = { viewModel.importUniversalItem(it) },
-            onGrantFolderAccess = { safFolderAccessLauncher.launch(null) },
+            onToggleSelection = { viewModel.toggleUniversalSelection(it) },
+            onSelectAllVisible = { viewModel.selectAllUniversalItems(it) },
+            onClearSelection = { viewModel.clearUniversalSelection() },
+            onImportSelected = { viewModel.importSelectedUniversalItems() },
+            onOpenSystemFilePicker = { systemMultiFilePickerLauncher.launch(arrayOf("*/*")) },
+            onRequestAllFilesAccess = launchAllFilesSettings,
             onRefresh = { viewModel.refreshUniversalImportBrowser() },
             onClearStatus = { viewModel.clearUniversalImportStatus() },
             onDismiss = { viewModel.closeUniversalImport() }

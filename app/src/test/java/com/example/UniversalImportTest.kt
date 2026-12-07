@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
+import com.example.importer.AllFilesAccessUiState
 import com.example.importer.ArchiveSortOrder
 import com.example.importer.ImportableFileKind
 import com.example.importer.UniversalImportContext
@@ -84,6 +86,35 @@ class UniversalImportTest {
     }
 
     @Test
+    fun homeScreenShowsAllFilesAccessDialogWhenRequiredAndHandlesAction() {
+        var allowClicks = 0
+        var dismissClicks = 0
+        composeRule.setContent {
+            PixelForgeTheme {
+                HomeScreen(
+                    projects = emptyList(),
+                    allFilesAccessState = AllFilesAccessUiState(
+                        isGranted = false,
+                        shouldShowPromptDialog = true,
+                        isRevokedNotice = true
+                    ),
+                    onRequestAllFilesAccess = { allowClicks++ },
+                    onDismissAllFilesPrompt = { dismissClicks++ },
+                    onNewProjectClick = {},
+                    onOpenProject = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("all_files_access_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("all_files_allow_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("all_files_dismiss_button").assertIsDisplayed().performClick()
+        assertEquals(1, allowClicks)
+        assertEquals(1, dismissClicks)
+    }
+
+    @Test
     fun universalBrowserHasExactlyZipTextFileTabsAndThreeDotNewOldSorting() {
         val sandboxRoot = createTempSandbox("tabs_sort")
         try {
@@ -123,13 +154,20 @@ class UniversalImportTest {
                 setLastModified(3_500_000L)
             }
 
+            val modelOnnx = File(dl, "rmbg_test.onnx").apply {
+                writeBytes(buildMinimalOnnxModelProto("input", 320L, 320L))
+                setLastModified(4_500_000L)
+            }
+
             val vm = StudioViewModel(context as Application).apply {
-                universalStorageBrowser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
             }
 
             vm.openUniversalImport(UniversalImportContext.ALL)
             awaitBrowserReady(vm)
 
+            var systemPickerLaunchCount = 0
             composeRule.setContent {
                 PixelForgeTheme {
                     val state by vm.universalImportState.collectAsStateWithLifecycle()
@@ -141,7 +179,12 @@ class UniversalImportTest {
                         onNavigateBreadcrumb = { vm.navigateToUniversalBreadcrumb(it) },
                         onNavigateUpDirectory = { vm.navigateUpUniversalDirectory() },
                         onImportItem = { vm.importUniversalItem(it) },
-                        onGrantFolderAccess = {},
+                        onToggleSelection = { vm.toggleUniversalSelection(it) },
+                        onSelectAllVisible = { vm.selectAllUniversalItems(it) },
+                        onClearSelection = { vm.clearUniversalSelection() },
+                        onImportSelected = { vm.importSelectedUniversalItems() },
+                        onOpenSystemFilePicker = { systemPickerLaunchCount++ },
+                        onRequestAllFilesAccess = {},
                         onRefresh = { vm.refreshUniversalImportBrowser() },
                         onClearStatus = { vm.clearUniversalImportStatus() },
                         onDismiss = { vm.closeUniversalImport() }
@@ -150,17 +193,24 @@ class UniversalImportTest {
             }
             composeRule.waitForIdle()
 
-            // Exactly 3 tabs: ZIP, Text, File (No "All" tab)
+            // Tabs: ZIP, Text, ONNX, File (No "All" tab)
             composeRule.onNodeWithTag("universal_import_tab_zip")
                 .assertIsDisplayed()
                 .assertTextEquals("ZIP")
             composeRule.onNodeWithTag("universal_import_tab_text")
                 .assertIsDisplayed()
                 .assertTextEquals("Text")
+            composeRule.onNodeWithTag("universal_import_tab_onnx")
+                .assertIsDisplayed()
+                .assertTextEquals("ONNX")
             composeRule.onNodeWithTag("universal_import_tab_file")
                 .assertIsDisplayed()
                 .assertTextEquals("File")
             composeRule.onAllNodesWithText("All").assertCountEquals(0)
+
+            // Top folder icon directly triggers Google system multi-file picker callback
+            composeRule.onNodeWithTag("universal_import_system_picker_button").assertIsDisplayed().performClick()
+            assertEquals(1, systemPickerLaunchCount)
 
             // Default ZIP sort is New: modified_old.zip > recent.rar > repacked.tar > old_pack.zip
             assertEquals(ArchiveSortOrder.NEW, vm.universalImportState.value.sortOrder)
@@ -199,6 +249,18 @@ class UniversalImportTest {
             composeRule.onAllNodesWithTag("universal_import_item_web.woff").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_web2.woff2").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_collection.ttc").assertCountEquals(0)
+
+            // Switch to ONNX tab -> lists discovered .onnx models & supports checkbox multi-select
+            composeRule.onNodeWithTag("universal_import_tab_onnx").performClick()
+            composeRule.waitForIdle()
+            assertEquals(UniversalImportTab.ONNX, vm.universalImportState.value.activeTab)
+            assertEquals(listOf(modelOnnx.name), vm.universalImportState.value.onnxItems.map { it.displayName })
+            composeRule.onNodeWithTag("universal_import_item_${modelOnnx.name}").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("universal_import_checkbox_${modelOnnx.name}").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("universal_import_multi_select_bar").assertIsDisplayed()
+            composeRule.onNodeWithTag("universal_import_selected_button").assertIsDisplayed()
         } finally {
             sandboxRoot.deleteRecursively()
         }
@@ -432,9 +494,111 @@ class UniversalImportTest {
         vm.closeUniversalImport()
         vm.openUniversalImport(UniversalImportContext.MODELS_ONLY)
         assertEquals(UniversalImportContext.MODELS_ONLY, vm.universalImportState.value.context)
-        assertEquals(UniversalImportTab.FILE, vm.universalImportState.value.activeTab)
+        assertEquals(UniversalImportTab.ONNX, vm.universalImportState.value.activeTab)
         bgImportClicks++
         assertEquals(1, bgImportClicks)
+    }
+
+    @Test
+    fun multiSelectSystemFilePickerAndAllFilesAccessLifecycleWorkReadOnly() {
+        val sandboxRoot = createTempSandbox("all_files_multi")
+        try {
+            // 1. All Files Access first-launch -> prompt, grant -> no prompt, revoke -> re-prompt
+            context.getSharedPreferences("pixelforge_storage_prefs", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+
+            var permissionGranted = false
+            val vm = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { permissionGranted }
+                universalStorageBrowser = UniversalStorageBrowser(context, { permissionGranted }) { listOf(sandboxRoot) }
+            }
+            kotlinx.coroutines.runBlocking {
+                vm.fontRepository.initialize()
+                vm.bgModelRepository.initialize()
+            }
+
+            vm.evaluateAllFilesAccessOnLaunch()
+            assertFalse(vm.allFilesAccessState.value.isGranted)
+            assertTrue(vm.allFilesAccessState.value.shouldShowPromptDialog)
+            assertFalse(vm.allFilesAccessState.value.isRevokedNotice)
+
+            // User dismisses once -> no repeated prompt on subsequent launch when never granted
+            vm.dismissAllFilesAccessPrompt()
+            assertFalse(vm.allFilesAccessState.value.shouldShowPromptDialog)
+            vm.evaluateAllFilesAccessOnLaunch()
+            assertFalse(vm.allFilesAccessState.value.shouldShowPromptDialog)
+
+            // User grants All Files Access in Settings and returns to app
+            permissionGranted = true
+            vm.recheckAllFilesAccessPermission()
+            assertTrue(vm.allFilesAccessState.value.isGranted)
+            assertFalse(vm.allFilesAccessState.value.shouldShowPromptDialog)
+
+            // Permission already granted -> never prompts again
+            vm.evaluateAllFilesAccessOnLaunch()
+            assertTrue(vm.allFilesAccessState.value.isGranted)
+            assertFalse(vm.allFilesAccessState.value.shouldShowPromptDialog)
+
+            // Later permission is revoked -> detects revocation & requests again
+            permissionGranted = false
+            vm.recheckAllFilesAccessPermission()
+            assertFalse(vm.allFilesAccessState.value.isGranted)
+            assertTrue(vm.allFilesAccessState.value.shouldShowPromptDialog)
+            assertTrue(vm.allFilesAccessState.value.isRevokedNotice)
+
+            // Restore permission for multi-import testing
+            permissionGranted = true
+            vm.recheckAllFilesAccessPermission()
+
+            // 2. Multi-file selection + system file picker batch URI import + read-only verification
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val otfBytes = buildMinimalOtfBytes()
+            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
+
+            val srcTtf = File(sandboxRoot, "BatchSans.ttf").apply { writeBytes(ttfBytes) }
+            val srcOtf = File(sandboxRoot, "BatchSerif.otf").apply { writeBytes(otfBytes) }
+            val srcOnnx = File(sandboxRoot, "batch_seg.onnx").apply { writeBytes(onnxBytes) }
+            val srcPhoto = File(sandboxRoot, "ignored_photo.jpg").apply { writeBytes(ByteArray(32)) }
+
+            val initialFonts = vm.fonts.value.size
+            val initialModels = vm.bgModels.value.size
+
+            // Simulate user picking multiple URIs via Google's OpenMultipleDocuments system file picker
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            vm.importFromSystemFilePickerUris(
+                listOf(
+                    Uri.fromFile(srcTtf),
+                    Uri.fromFile(srcOnnx),
+                    Uri.fromFile(srcPhoto)
+                )
+            )
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 1, vm.fonts.value.size)
+            assertEquals(initialModels + 1, vm.bgModels.value.size)
+
+            // Verify source files remain completely untouched & unmodified (read-only guarantee)
+            assertTrue(srcTtf.exists())
+            assertTrue(srcOnnx.exists())
+            assertTrue(srcPhoto.exists())
+            assertEquals(ttfBytes.size.toLong(), srcTtf.length())
+            assertEquals(onnxBytes.size.toLong(), srcOnnx.length())
+
+            // Test in-app multi-select across browser items
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val otfItem = vm.universalImportState.value.fontItems.first { it.displayName == srcOtf.name }
+            vm.toggleUniversalSelection(otfItem.id)
+            assertTrue(otfItem.id in vm.universalImportState.value.selectedItemIds)
+            vm.importSelectedUniversalItems()
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 2, vm.fonts.value.size)
+            assertTrue(srcOtf.exists())
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
     }
 
     private fun createTempSandbox(prefix: String): File {

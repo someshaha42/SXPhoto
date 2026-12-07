@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -8,6 +9,7 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.example.draw.DrawBrushPreset
 import com.example.draw.DrawColorTab
 import com.example.draw.DrawEngine
@@ -53,9 +55,12 @@ import com.example.fonts.FontRenderEngine
 import com.example.fonts.FontRepository
 import com.example.fonts.FontSource
 import com.example.fonts.ImportHistoryEntry
+import com.example.importer.AllFilesAccessHelper
+import com.example.importer.AllFilesAccessUiState
 import com.example.importer.ArchiveSortOrder
 import com.example.importer.ImportableDirectoryNode
 import com.example.importer.ImportableFileItem
+import com.example.importer.ImportableFileKind
 import com.example.importer.UniversalArchiveProcessor
 import com.example.importer.UniversalImportContext
 import com.example.importer.UniversalImportTab
@@ -234,7 +239,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val bgModelRepository = BgModelRepository(context)
     val bgInferenceTimeEstimator = BgInferenceTimeEstimator(context)
     val universalArchiveProcessor = UniversalArchiveProcessor(context)
-    internal var universalStorageBrowser = UniversalStorageBrowser(context)
+    internal var allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() }
+    internal var universalStorageBrowser = UniversalStorageBrowser(
+        context = context,
+        allFilesAccessChecker = { allFilesAccessChecker() }
+    )
+
+    private val storagePrefs by lazy {
+        context.getSharedPreferences("pixelforge_storage_prefs", Context.MODE_PRIVATE)
+    }
 
     internal var backgroundRemover: BackgroundRemover = OnnxBackgroundRemover(context)
 
@@ -441,6 +454,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _universalImportState = MutableStateFlow(UniversalImportUiState())
     val universalImportState: StateFlow<UniversalImportUiState> = _universalImportState.asStateFlow()
 
+    private val _allFilesAccessState = MutableStateFlow(AllFilesAccessUiState())
+    val allFilesAccessState: StateFlow<AllFilesAccessUiState> = _allFilesAccessState.asStateFlow()
+
     private var universalScanJob: Job? = null
 
     private val _drawState = MutableStateFlow(DrawToolState())
@@ -502,6 +518,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     init {
+        evaluateAllFilesAccessOnLaunch()
         viewModelScope.launch {
             fontRepository.initialize()
             bgModelRepository.initialize()
@@ -4028,21 +4045,117 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // =========================================================================
-    // UNIVERSAL IN-APP IMPORT SYSTEM (ZIP / Text / File)
+    // ANDROID 16 ALL FILES ACCESS & UNIVERSAL IN-APP IMPORT SYSTEM
     // =========================================================================
 
+    fun evaluateAllFilesAccessOnLaunch() {
+        val granted = allFilesAccessChecker()
+        val promptedOnce = storagePrefs.getBoolean(KEY_ALL_FILES_PROMPTED_ONCE, false)
+        val wasGrantedBefore = storagePrefs.getBoolean(KEY_ALL_FILES_WAS_GRANTED, false)
+        if (granted) {
+            storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, true).apply()
+            _allFilesAccessState.value = AllFilesAccessUiState(
+                isGranted = true,
+                shouldShowPromptDialog = false,
+                isRevokedNotice = false
+            )
+        } else if (wasGrantedBefore) {
+            storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, false).apply()
+            _allFilesAccessState.value = AllFilesAccessUiState(
+                isGranted = false,
+                shouldShowPromptDialog = true,
+                isRevokedNotice = true
+            )
+        } else if (!promptedOnce) {
+            _allFilesAccessState.value = AllFilesAccessUiState(
+                isGranted = false,
+                shouldShowPromptDialog = true,
+                isRevokedNotice = false
+            )
+        } else {
+            _allFilesAccessState.value = AllFilesAccessUiState(
+                isGranted = false,
+                shouldShowPromptDialog = false,
+                isRevokedNotice = false
+            )
+        }
+        _universalImportState.value = _universalImportState.value.copy(
+            isAllFilesAccessGranted = granted
+        )
+    }
+
+    fun recheckAllFilesAccessPermission() {
+        val granted = allFilesAccessChecker()
+        val prevState = _allFilesAccessState.value
+        val wasGranted = prevState.isGranted || storagePrefs.getBoolean(KEY_ALL_FILES_WAS_GRANTED, false)
+
+        if (granted) {
+            storagePrefs.edit()
+                .putBoolean(KEY_ALL_FILES_WAS_GRANTED, true)
+                .putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true)
+                .apply()
+            _allFilesAccessState.value = AllFilesAccessUiState(
+                isGranted = true,
+                shouldShowPromptDialog = false,
+                isRevokedNotice = false
+            )
+            _universalImportState.value = _universalImportState.value.copy(
+                isAllFilesAccessGranted = true
+            )
+            if (_universalImportState.value.isVisible || !prevState.isGranted) {
+                if (_universalImportState.value.isVisible) {
+                    refreshUniversalImportBrowser()
+                }
+            }
+        } else {
+            if (wasGranted) {
+                storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, false).apply()
+                _allFilesAccessState.value = AllFilesAccessUiState(
+                    isGranted = false,
+                    shouldShowPromptDialog = true,
+                    isRevokedNotice = true
+                )
+            } else {
+                _allFilesAccessState.value = prevState.copy(isGranted = false)
+            }
+            _universalImportState.value = _universalImportState.value.copy(
+                isAllFilesAccessGranted = false
+            )
+            if (_universalImportState.value.isVisible && prevState.isGranted) {
+                refreshUniversalImportBrowser()
+            }
+        }
+    }
+
+    fun onAllFilesAccessSettingsLaunched() {
+        storagePrefs.edit().putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true).apply()
+        _allFilesAccessState.value = _allFilesAccessState.value.copy(
+            shouldShowPromptDialog = false
+        )
+    }
+
+    fun dismissAllFilesAccessPrompt() {
+        storagePrefs.edit().putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true).apply()
+        _allFilesAccessState.value = _allFilesAccessState.value.copy(
+            shouldShowPromptDialog = false
+        )
+    }
+
     fun openUniversalImport(importContext: UniversalImportContext = UniversalImportContext.ALL) {
+        val granted = allFilesAccessChecker()
         val initialTab = when (importContext) {
             UniversalImportContext.ALL -> UniversalImportTab.ZIP
             UniversalImportContext.FONTS_ONLY -> UniversalImportTab.TEXT
-            UniversalImportContext.MODELS_ONLY -> UniversalImportTab.FILE
+            UniversalImportContext.MODELS_ONLY -> UniversalImportTab.ONNX
         }
         _universalImportState.value = UniversalImportUiState(
             isVisible = true,
             context = importContext,
             activeTab = initialTab,
             sortOrder = ArchiveSortOrder.NEW,
-            isScanning = true
+            isScanning = true,
+            isAllFilesAccessGranted = granted,
+            selectedItemIds = emptySet()
         )
         refreshUniversalImportBrowser()
     }
@@ -4052,6 +4165,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         universalScanJob?.cancel()
         _universalImportState.value = _universalImportState.value.copy(
             isVisible = false,
+            selectedItemIds = emptySet(),
             statusMessage = null,
             isErrorStatus = false
         )
@@ -4153,8 +4267,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             _universalImportState.value = _universalImportState.value.copy(
                 isScanning = false,
+                isAllFilesAccessGranted = result.first.isAllFilesAccessGranted,
                 archiveItems = result.first.archives,
                 fontItems = result.first.fonts,
+                onnxItems = result.first.onnxModels,
                 grantedSafFolderCount = result.first.grantedSafFolderCount,
                 fileListing = result.second
             )
@@ -4168,211 +4284,391 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun importUniversalItem(item: ImportableFileItem) {
-        val currentState = _universalImportState.value
-        if (currentState.isImporting) return
+    fun toggleUniversalSelection(itemId: String) {
+        val prev = _universalImportState.value
+        val next = if (itemId in prev.selectedItemIds) {
+            prev.selectedItemIds - itemId
+        } else {
+            prev.selectedItemIds + itemId
+        }
+        _universalImportState.value = prev.copy(
+            selectedItemIds = next,
+            statusMessage = null,
+            isErrorStatus = false
+        )
+    }
 
+    fun selectAllUniversalItems(items: List<ImportableFileItem>) {
+        val prev = _universalImportState.value
+        val itemIds = items.map { it.id }.toSet()
+        val allSelected = itemIds.isNotEmpty() && itemIds.all { it in prev.selectedItemIds }
+        val next = if (allSelected) {
+            prev.selectedItemIds - itemIds
+        } else {
+            prev.selectedItemIds + itemIds
+        }
+        _universalImportState.value = prev.copy(selectedItemIds = next)
+    }
+
+    fun clearUniversalSelection() {
+        _universalImportState.value = _universalImportState.value.copy(selectedItemIds = emptySet())
+    }
+
+    fun importUniversalItem(item: ImportableFileItem) {
+        importBatchItems(listOf(item), skippedUnsupportedCount = 0)
+    }
+
+    fun importSelectedUniversalItems() {
+        val state = _universalImportState.value
+        if (state.selectedItemIds.isEmpty() || state.isImporting) return
+        val catalog = LinkedHashMap<String, ImportableFileItem>().apply {
+            state.archiveItems.forEach { put(it.id, it) }
+            state.fontItems.forEach { put(it.id, it) }
+            state.onnxItems.forEach { put(it.id, it) }
+            state.fileListing.files.forEach { put(it.id, it) }
+        }
+        val selectedItems = state.selectedItemIds.mapNotNull { catalog[it] }
+        if (selectedItems.isEmpty()) {
+            _universalImportState.value = state.copy(selectedItemIds = emptySet())
+            return
+        }
+        importBatchItems(selectedItems, skippedUnsupportedCount = 0)
+    }
+
+    /**
+     * Handles multi-selected URIs from Google's native system file picker (OpenMultipleDocuments).
+     * Strictly filters supported formats (.zip, .rar, .tar, .ttf, .otf, .onnx) and copies read-only
+     * into app-managed storage without altering original user files.
+     */
+    fun importFromSystemFilePickerUris(uris: List<Uri>) {
+        if (uris.isEmpty() || _universalImportState.value.isImporting) return
+        val currentState = _universalImportState.value
         val importContext = currentState.context
+
         viewModelScope.launch {
             _universalImportState.value = _universalImportState.value.copy(
                 isImporting = true,
-                importingFileName = item.displayName,
+                importingFileName = "${uris.size} selected file(s)",
                 statusMessage = null,
                 isErrorStatus = false
             )
 
-            try {
-                when {
-                    item.kind.isArchive -> {
-                        val tempWorkRoot = File(context.cacheDir, "univ_extract_${UUID.randomUUID()}")
-                        tempWorkRoot.mkdirs()
-                        try {
-                            val outcome = withContext(Dispatchers.IO) {
-                                universalArchiveProcessor.extractArchive(
-                                    archiveItem = item,
-                                    importContext = importContext,
-                                    tempWorkRoot = tempWorkRoot
-                                )
-                            }
-
-                            var importedFontsCount = 0
-                            var duplicateFontsCount = 0
-                            var importedModelsCount = 0
-                            var modelSummaryNames = ""
-
-                            if (outcome.fontCandidates.isNotEmpty()) {
-                                val fontProgress = fontRepository.importLocalFontCandidates(
-                                    candidates = outcome.fontCandidates.map { Triple(it.file, it.displayName, true) },
-                                    sourceLabel = "Archive: ${item.displayName}"
-                                )
-                                importedFontsCount = fontProgress.results.count {
-                                    it.status == com.example.fonts.FontImportStatus.IMPORTED
-                                }
-                                duplicateFontsCount = fontProgress.results.count {
-                                    it.status == com.example.fonts.FontImportStatus.DUPLICATE
-                                }
-                                syncPinnedFonts()
-                                refreshDiagnostics(includeDetails = false)
-                            }
-
-                            val modelRoot = outcome.modelExtractionRoot
-                            if (modelRoot != null && outcome.onnxFiles.isNotEmpty()) {
-                                val modelRes = bgModelRepository.importExtractedModelDirectory(
-                                    extractedRoot = modelRoot,
-                                    archiveDisplayName = item.displayName
-                                )
-                                importedModelsCount = modelRes.imported.size
-                                if (modelRes.imported.isNotEmpty()) {
-                                    modelSummaryNames = modelRes.imported.take(2).joinToString(", ") { it.displayName }
-                                    if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
-                                        _selectedBgModelId.value = modelRes.imported.first().id
-                                        settingsRepository.setSelectedBgRemovalModelId(modelRes.imported.first().id)
-                                    }
-                                    _bgRemovalStatusText.value = "Loaded ${modelRes.imported.size} ONNX model(s): $modelSummaryNames"
-                                }
-                            }
-
-                            val summaryParts = buildList {
-                                if (importedFontsCount > 0) add("$importedFontsCount font(s)")
-                                if (importedModelsCount > 0) add("$importedModelsCount ONNX model(s)")
-                            }
-                            if (summaryParts.isNotEmpty()) {
-                                val msg = "Imported ${summaryParts.joinToString(" & ")} from ${item.displayName}"
-                                _statusBanner.value = msg
-                                _universalImportState.value = _universalImportState.value.copy(
-                                    isVisible = false,
-                                    isImporting = false,
-                                    importingFileName = null,
-                                    statusMessage = msg,
-                                    isErrorStatus = false
-                                )
-                            } else if (duplicateFontsCount > 0 && outcome.errorMessage == null) {
-                                val msg = "Fonts inside ${item.displayName} are already in your library."
-                                _statusBanner.value = msg
-                                _universalImportState.value = _universalImportState.value.copy(
-                                    isImporting = false,
-                                    importingFileName = null,
-                                    statusMessage = msg,
-                                    isErrorStatus = false
-                                )
-                            } else {
-                                val err = outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
-                                _universalImportState.value = _universalImportState.value.copy(
-                                    isImporting = false,
-                                    importingFileName = null,
-                                    statusMessage = err,
-                                    isErrorStatus = true
-                                )
-                            }
-                        } finally {
-                            runCatching { tempWorkRoot.deleteRecursively() }
-                        }
-                    }
-
-                    item.kind.isFont -> {
-                        if (importContext == UniversalImportContext.MODELS_ONLY) {
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = "Font files (.ttf / .otf) cannot be imported in Model mode.",
-                                isErrorStatus = true
+            val allowedExts = ImportableFileKind.allowedFileTabExtensions(importContext)
+            val resolved = withContext(Dispatchers.IO) {
+                var skipped = 0
+                val items = mutableListOf<ImportableFileItem>()
+                uris.forEachIndexed { idx, uri ->
+                    val (displayName, sizeBytes) = resolveUriDisplayNameAndSize(uri, idx)
+                    val ext = displayName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                    val kind = ImportableFileKind.fromFileName(displayName)
+                    if (kind == null || ext !in allowedExts) {
+                        skipped++
+                    } else {
+                        items.add(
+                            ImportableFileItem(
+                                id = "picker:${uri}_$idx",
+                                displayName = displayName,
+                                kind = kind,
+                                sizeBytes = sizeBytes,
+                                modifiedAtMillis = System.currentTimeMillis(),
+                                parentDisplayPath = "System Picker",
+                                contentUriString = uri.toString()
                             )
-                            return@launch
-                        }
-                        val progress = if (item.filePath != null) {
-                            fontRepository.importLocalFontCandidates(
-                                candidates = listOf(Triple(File(item.filePath), item.displayName, false)),
-                                sourceLabel = "Font: ${item.displayName}"
-                            )
-                        } else if (item.contentUriString != null) {
-                            fontRepository.importStrictFontUri(Uri.parse(item.contentUriString), item.displayName)
-                        } else {
-                            null
-                        }
-                        syncPinnedFonts()
-                        refreshDiagnostics(includeDetails = false)
-                        val importedCount = progress?.results?.count {
-                            it.status == com.example.fonts.FontImportStatus.IMPORTED
-                        } ?: 0
-                        val dupCount = progress?.results?.count {
-                            it.status == com.example.fonts.FontImportStatus.DUPLICATE
-                        } ?: 0
-                        if (importedCount > 0) {
-                            val msg = progress?.results?.firstOrNull { it.fontMetadata != null }?.message
-                                ?: "Imported ${item.displayName}"
-                            _statusBanner.value = msg
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isVisible = false,
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = msg,
-                                isErrorStatus = false
-                            )
-                        } else {
-                            val msg = progress?.results?.firstOrNull()?.message
-                                ?: progress?.summaryMessage
-                                ?: if (dupCount > 0) "${item.displayName} is already imported." else "Could not import ${item.displayName}."
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = msg,
-                                isErrorStatus = dupCount == 0
-                            )
-                        }
-                    }
-
-                    item.kind.isModel -> {
-                        if (importContext == UniversalImportContext.FONTS_ONLY) {
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = "ONNX model files cannot be imported in Font mode.",
-                                isErrorStatus = true
-                            )
-                            return@launch
-                        }
-                        val res = bgModelRepository.importSingleOnnxFromPathOrUri(
-                            filePath = item.filePath,
-                            contentUriString = item.contentUriString,
-                            displayName = item.displayName
                         )
-                        if (res.imported.isNotEmpty()) {
-                            val model = res.imported.first()
-                            if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
-                                _selectedBgModelId.value = model.id
-                                settingsRepository.setSelectedBgRemovalModelId(model.id)
-                            }
-                            val msg = "Loaded ONNX model: ${model.displayName}"
-                            _bgRemovalStatusText.value = msg
-                            _statusBanner.value = msg
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isVisible = false,
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = msg,
-                                isErrorStatus = false
-                            )
-                        } else {
-                            val err = res.errorMessage ?: "Failed to import ${item.displayName}."
-                            _universalImportState.value = _universalImportState.value.copy(
-                                isImporting = false,
-                                importingFileName = null,
-                                statusMessage = err,
-                                isErrorStatus = true
-                            )
-                        }
                     }
                 }
-            } catch (t: Throwable) {
-                val err = t.localizedMessage ?: "Failed to import ${item.displayName}"
+                items to skipped
+            }
+
+            if (resolved.first.isEmpty()) {
+                val allowedLabel = when (importContext) {
+                    UniversalImportContext.FONTS_ONLY -> ".ttf, .otf, .zip, .rar, .tar"
+                    UniversalImportContext.MODELS_ONLY -> ".onnx, .zip, .rar, .tar"
+                    UniversalImportContext.ALL -> ".zip, .rar, .tar, .ttf, .otf, .onnx"
+                }
+                val err = "No supported files ($allowedLabel) in selection."
                 _universalImportState.value = _universalImportState.value.copy(
                     isImporting = false,
                     importingFileName = null,
                     statusMessage = err,
                     isErrorStatus = true
                 )
+                return@launch
+            }
+
+            executeBatchImportInternal(
+                items = resolved.first,
+                importContext = importContext,
+                skippedUnsupportedCount = resolved.second
+            )
+        }
+    }
+
+    private fun importBatchItems(items: List<ImportableFileItem>, skippedUnsupportedCount: Int) {
+        val currentState = _universalImportState.value
+        if (currentState.isImporting || items.isEmpty()) return
+        val importContext = currentState.context
+        viewModelScope.launch {
+            executeBatchImportInternal(
+                items = items,
+                importContext = importContext,
+                skippedUnsupportedCount = skippedUnsupportedCount
+            )
+        }
+    }
+
+    private suspend fun executeBatchImportInternal(
+        items: List<ImportableFileItem>,
+        importContext: UniversalImportContext,
+        skippedUnsupportedCount: Int
+    ) {
+        var totalFontsImported = 0
+        var totalDuplicateFonts = 0
+        var totalModelsImported = 0
+        val errorMessages = mutableListOf<String>()
+
+        for ((index, item) in items.withIndex()) {
+            _universalImportState.value = _universalImportState.value.copy(
+                isImporting = true,
+                importingFileName = if (items.size > 1) {
+                    "${item.displayName} (${index + 1}/${items.size})"
+                } else {
+                    item.displayName
+                },
+                statusMessage = null,
+                isErrorStatus = false
+            )
+            val outcome = processSingleImportableItem(item, importContext)
+            totalFontsImported += outcome.fontsImported
+            totalDuplicateFonts += outcome.duplicateFonts
+            totalModelsImported += outcome.modelsImported
+            outcome.errorMessage?.let { errorMessages.add(it) }
+        }
+
+        val importedParts = buildList {
+            if (totalFontsImported > 0) add("$totalFontsImported font(s)")
+            if (totalModelsImported > 0) add("$totalModelsImported ONNX model(s)")
+        }
+
+        if (importedParts.isNotEmpty()) {
+            val baseMsg = if (items.size == 1) {
+                "Imported ${importedParts.joinToString(" & ")} from ${items.first().displayName}"
+            } else {
+                "Imported ${importedParts.joinToString(" & ")} from ${items.size} file(s)"
+            }
+            val fullMsg = if (skippedUnsupportedCount > 0) {
+                "$baseMsg ($skippedUnsupportedCount unsupported skipped)"
+            } else {
+                baseMsg
+            }
+            _statusBanner.value = fullMsg
+            _universalImportState.value = _universalImportState.value.copy(
+                isVisible = false,
+                isImporting = false,
+                importingFileName = null,
+                selectedItemIds = emptySet(),
+                statusMessage = fullMsg,
+                isErrorStatus = false
+            )
+        } else if (totalDuplicateFonts > 0 && errorMessages.isEmpty()) {
+            val msg = if (items.size == 1) {
+                "${items.first().displayName} is already in your library."
+            } else {
+                "Selected fonts are already in your library."
+            }
+            _statusBanner.value = msg
+            _universalImportState.value = _universalImportState.value.copy(
+                isImporting = false,
+                importingFileName = null,
+                selectedItemIds = emptySet(),
+                statusMessage = msg,
+                isErrorStatus = false
+            )
+        } else {
+            val err = errorMessages.firstOrNull()
+                ?: "No compatible resources found in selection."
+            _universalImportState.value = _universalImportState.value.copy(
+                isImporting = false,
+                importingFileName = null,
+                statusMessage = err,
+                isErrorStatus = true
+            )
+        }
+    }
+
+    private data class SingleImportOutcome(
+        val fontsImported: Int = 0,
+        val duplicateFonts: Int = 0,
+        val modelsImported: Int = 0,
+        val errorMessage: String? = null
+    )
+
+    private suspend fun processSingleImportableItem(
+        item: ImportableFileItem,
+        importContext: UniversalImportContext
+    ): SingleImportOutcome {
+        return try {
+            when {
+                item.kind.isArchive -> {
+                    val tempWorkRoot = File(context.cacheDir, "univ_extract_${UUID.randomUUID()}")
+                    tempWorkRoot.mkdirs()
+                    try {
+                        val outcome = withContext(Dispatchers.IO) {
+                            universalArchiveProcessor.extractArchive(
+                                archiveItem = item,
+                                importContext = importContext,
+                                tempWorkRoot = tempWorkRoot
+                            )
+                        }
+
+                        var importedFontsCount = 0
+                        var duplicateFontsCount = 0
+                        var importedModelsCount = 0
+
+                        if (outcome.fontCandidates.isNotEmpty()) {
+                            val fontProgress = fontRepository.importLocalFontCandidates(
+                                candidates = outcome.fontCandidates.map { Triple(it.file, it.displayName, true) },
+                                sourceLabel = "Archive: ${item.displayName}"
+                            )
+                            importedFontsCount = fontProgress.results.count {
+                                it.status == com.example.fonts.FontImportStatus.IMPORTED
+                            }
+                            duplicateFontsCount = fontProgress.results.count {
+                                it.status == com.example.fonts.FontImportStatus.DUPLICATE
+                            }
+                            syncPinnedFonts()
+                            refreshDiagnostics(includeDetails = false)
+                        }
+
+                        val modelRoot = outcome.modelExtractionRoot
+                        if (modelRoot != null && outcome.onnxFiles.isNotEmpty()) {
+                            val modelRes = bgModelRepository.importExtractedModelDirectory(
+                                extractedRoot = modelRoot,
+                                archiveDisplayName = item.displayName
+                            )
+                            importedModelsCount = modelRes.imported.size
+                            if (modelRes.imported.isNotEmpty()) {
+                                val modelSummaryNames = modelRes.imported.take(2).joinToString(", ") { it.displayName }
+                                if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
+                                    _selectedBgModelId.value = modelRes.imported.first().id
+                                    settingsRepository.setSelectedBgRemovalModelId(modelRes.imported.first().id)
+                                }
+                                _bgRemovalStatusText.value = "Loaded ${modelRes.imported.size} ONNX model(s): $modelSummaryNames"
+                            }
+                        }
+
+                        val err = if (importedFontsCount == 0 && importedModelsCount == 0 && duplicateFontsCount == 0) {
+                            outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
+                        } else {
+                            null
+                        }
+                        SingleImportOutcome(
+                            fontsImported = importedFontsCount,
+                            duplicateFonts = duplicateFontsCount,
+                            modelsImported = importedModelsCount,
+                            errorMessage = err
+                        )
+                    } finally {
+                        runCatching { tempWorkRoot.deleteRecursively() }
+                    }
+                }
+
+                item.kind.isFont -> {
+                    if (importContext == UniversalImportContext.MODELS_ONLY) {
+                        return SingleImportOutcome(
+                            errorMessage = "Font files (.ttf / .otf) cannot be imported in Model mode."
+                        )
+                    }
+                    val progress = if (item.filePath != null) {
+                        fontRepository.importLocalFontCandidates(
+                            candidates = listOf(Triple(File(item.filePath), item.displayName, false)),
+                            sourceLabel = "Font: ${item.displayName}"
+                        )
+                    } else if (item.contentUriString != null) {
+                        fontRepository.importStrictFontUri(Uri.parse(item.contentUriString), item.displayName)
+                    } else {
+                        null
+                    }
+                    syncPinnedFonts()
+                    refreshDiagnostics(includeDetails = false)
+                    val importedCount = progress?.results?.count {
+                        it.status == com.example.fonts.FontImportStatus.IMPORTED
+                    } ?: 0
+                    val dupCount = progress?.results?.count {
+                        it.status == com.example.fonts.FontImportStatus.DUPLICATE
+                    } ?: 0
+                    val err = if (importedCount == 0 && dupCount == 0) {
+                        progress?.results?.firstOrNull()?.message
+                            ?: progress?.summaryMessage
+                            ?: "Could not import ${item.displayName}."
+                    } else null
+                    SingleImportOutcome(
+                        fontsImported = importedCount,
+                        duplicateFonts = dupCount,
+                        errorMessage = err
+                    )
+                }
+
+                item.kind.isModel -> {
+                    if (importContext == UniversalImportContext.FONTS_ONLY) {
+                        return SingleImportOutcome(
+                            errorMessage = "ONNX model files cannot be imported in Font mode."
+                        )
+                    }
+                    val res = bgModelRepository.importSingleOnnxFromPathOrUri(
+                        filePath = item.filePath,
+                        contentUriString = item.contentUriString,
+                        displayName = item.displayName
+                    )
+                    if (res.imported.isNotEmpty()) {
+                        val model = res.imported.first()
+                        if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
+                            _selectedBgModelId.value = model.id
+                            settingsRepository.setSelectedBgRemovalModelId(model.id)
+                        }
+                        _bgRemovalStatusText.value = "Loaded ONNX model: ${model.displayName}"
+                        SingleImportOutcome(modelsImported = res.imported.size)
+                    } else {
+                        SingleImportOutcome(
+                            errorMessage = res.errorMessage ?: "Failed to import ${item.displayName}."
+                        )
+                    }
+                }
+
+                else -> SingleImportOutcome(errorMessage = "Unsupported file: ${item.displayName}")
+            }
+        } catch (t: Throwable) {
+            SingleImportOutcome(errorMessage = t.localizedMessage ?: "Failed to import ${item.displayName}")
+        }
+    }
+
+    private fun resolveUriDisplayNameAndSize(uri: Uri, fallbackIndex: Int): Pair<String, Long> {
+        var name: String? = null
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        name = cursor.getString(nameIdx)
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
             }
         }
+        if (name.isNullOrBlank()) {
+            name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file_$fallbackIndex"
+        }
+        return name!! to size
     }
 
     fun applyOrProcessSelectedBgModel() {
@@ -6781,6 +7077,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        private const val KEY_ALL_FILES_PROMPTED_ONCE = "all_files_prompted_once"
+        private const val KEY_ALL_FILES_WAS_GRANTED = "all_files_was_granted"
+
         fun isLayerOrAncestorLocked(layers: List<EditorLayer>, id: String?): Boolean {
             if (id == null) return false
             for (layer in layers) {

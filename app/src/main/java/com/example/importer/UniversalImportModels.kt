@@ -11,6 +11,7 @@ enum class UniversalImportContext {
 enum class UniversalImportTab(val label: String) {
     ZIP("ZIP"),
     TEXT("Text"),
+    ONNX("ONNX"),
     FILE("File")
 }
 
@@ -95,8 +96,11 @@ data class UniversalImportUiState(
     val isScanning: Boolean = false,
     val isImporting: Boolean = false,
     val importingFileName: String? = null,
+    val isAllFilesAccessGranted: Boolean = false,
     val archiveItems: List<ImportableFileItem> = emptyList(),
     val fontItems: List<ImportableFileItem> = emptyList(),
+    val onnxItems: List<ImportableFileItem> = emptyList(),
+    val selectedItemIds: Set<String> = emptySet(),
     val fileListing: FileTabListing = FileTabListing(),
     val grantedSafFolderCount: Int = 0,
     val statusMessage: String? = null,
