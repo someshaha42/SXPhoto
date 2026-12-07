@@ -294,6 +294,126 @@ class FontRepository(
         finalizeImportBatch("Unified Import (${uris.size} selected)", results)
     }
 
+    /**
+     * Imports local TTF/OTF font files (either copied safely from device storage or moved from
+     * extracted archive temp directories) into PixelForge's font directory without overwriting
+     * existing fonts or altering original files on device storage.
+     */
+    suspend fun importLocalFontCandidates(
+        candidates: List<Triple<File, String, Boolean>>,
+        sourceLabel: String
+    ): FontImportProgress = withContext(Dispatchers.IO) {
+        importedDir.mkdirs()
+        unwrappedDir.mkdirs()
+        if (candidates.isEmpty()) {
+            val emptyProgress = FontImportProgress(
+                isImporting = false,
+                summaryMessage = "No .ttf or .otf fonts found to import."
+            )
+            _importProgress.value = emptyProgress
+            return@withContext emptyProgress
+        }
+
+        _importProgress.value = FontImportProgress(
+            isImporting = true,
+            currentFile = candidates.first().second,
+            processed = 0,
+            total = candidates.size
+        )
+
+        val results = mutableListOf<FontImportItemResult>()
+        val existingHashes = _fonts.value.map { it.sha256Hash }.toMutableSet()
+        var lastEmitMs = 0L
+
+        candidates.forEachIndexed { idx, (file, displayName, moveSource) ->
+            val ext = displayName.substringAfterLast('.', "").lowercase()
+            if (ext != "ttf" && ext != "otf") {
+                results.add(
+                    FontImportItemResult(
+                        fileName = displayName,
+                        status = FontImportStatus.UNSUPPORTED,
+                        message = "Only .ttf and .otf font files are supported."
+                    )
+                )
+                return@forEachIndexed
+            }
+
+            val now = System.currentTimeMillis()
+            if (idx == 0 || idx == candidates.lastIndex || now - lastEmitMs >= 100L) {
+                lastEmitMs = now
+                _importProgress.value = _importProgress.value.copy(
+                    currentFile = displayName,
+                    processed = idx,
+                    total = candidates.size.coerceAtLeast(1)
+                )
+            }
+
+            val res = validateAndStoreFontFile(
+                sourceFile = file,
+                originalName = displayName,
+                existingHashes = existingHashes,
+                moveSourceFile = moveSource
+            )
+            if (res.fontMetadata != null) {
+                existingHashes.add(res.fontMetadata.sha256Hash)
+            }
+            results.add(res)
+        }
+
+        finalizeImportBatch(sourceLabel, results)
+        _importProgress.value
+    }
+
+    suspend fun importStrictFontUri(uri: Uri, displayName: String): FontImportProgress = withContext(Dispatchers.IO) {
+        importedDir.mkdirs()
+        unwrappedDir.mkdirs()
+
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        if (ext != "ttf" && ext != "otf") {
+            val invalid = FontImportProgress(
+                isImporting = false,
+                results = listOf(
+                    FontImportItemResult(
+                        fileName = displayName,
+                        status = FontImportStatus.UNSUPPORTED,
+                        message = "Only .ttf and .otf font files are supported."
+                    )
+                ),
+                summaryMessage = "Only .ttf and .otf font files are supported."
+            )
+            _importProgress.value = invalid
+            return@withContext invalid
+        }
+
+        val safeTmpName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val stagedFile = File(importedDir, "stage_${UUID.randomUUID()}_$safeTmpName")
+        try {
+            val streamed = streamUriToFile(uri, stagedFile)
+            if (streamed == null || streamed.totalBytes <= 0L) {
+                val err = FontImportProgress(
+                    isImporting = false,
+                    summaryMessage = "Could not read font file $displayName."
+                )
+                _importProgress.value = err
+                return@withContext err
+            }
+            val existingHashes = _fonts.value.map { it.sha256Hash }.toHashSet()
+            val res = validateAndStoreFontFile(
+                sourceFile = stagedFile,
+                originalName = displayName,
+                existingHashes = existingHashes,
+                precomputedSha256 = streamed.sha256,
+                moveSourceFile = true
+            )
+            finalizeImportBatch("Font: $displayName", listOf(res))
+            return@withContext _importProgress.value
+        } finally {
+            if (stagedFile.exists()) {
+                runCatching { stagedFile.delete() }
+            }
+        }
+    }
+
     private data class StreamCopyStats(
         val totalBytes: Long,
         val sha256: String,

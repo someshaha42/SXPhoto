@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">PixelForge</string>
+    <string name="universal_import_title">Import</string>
+    <string name="universal_import_close">Close</string>
+    <string name="universal_import_refresh">Refresh</string>
+    <string name="universal_import_add_folder">Add Folder Access</string>
+    <string name="universal_import_grant_folder_cta">Grant Folder Access</string>
+    <string name="universal_import_sort_menu">Sort Archives</string>
+    <string name="universal_import_up">Parent Folder</string>
+    <string name="universal_import_context_all">Fonts &amp; Models</string>
+    <string name="universal_import_context_fonts">Fonts</string>
+    <string name="universal_import_context_models">ONNX Models</string>
 </resources>

@@ -614,7 +614,7 @@ fun FontBrowserToolPanel(
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = "No imported regular fonts yet. Tap Import above to add font files or archives (.ttf, .otf, .ttc, .woff, .zip, etc.).",
+                                text = "No imported regular fonts yet. Tap Import above to browse .ttf or .otf fonts, or archives (.zip, .rar, .tar).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

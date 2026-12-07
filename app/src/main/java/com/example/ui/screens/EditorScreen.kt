@@ -222,9 +222,9 @@ fun EditorScreen(
     onPickFillMediaDirect: () -> Unit = {},
     onPickBackgroundImageDirect: () -> Unit = {},
     onOpenFontLibrary: () -> Unit,
-    onImportFontsClick: () -> Unit = onOpenFontLibrary,
-    onImportArchiveClick: () -> Unit = onOpenFontLibrary,
-    onImportBgModelsClick: () -> Unit = {}
+    onImportFontsClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) },
+    onImportArchiveClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) },
+    onImportBgModelsClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.MODELS_ONLY) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

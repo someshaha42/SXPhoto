@@ -264,6 +264,165 @@ class BgModelRepository(private val context: Context) {
         return ImportModelsResult(imported = imported, skippedCount = skipped, errorMessage = errorMsg)
     }
 
+    suspend fun importSingleOnnxFromPathOrUri(
+        filePath: String?,
+        contentUriString: String?,
+        displayName: String
+    ): ImportModelsResult = withContext(Dispatchers.IO) {
+        if (!modelsDir.exists()) modelsDir.mkdirs()
+        val sourceFile = filePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+        val sourceUri = contentUriString?.let { Uri.parse(it) }
+
+        if (sourceFile == null && sourceUri == null) {
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Cannot open $displayName."
+            )
+        }
+
+        val safeName = sanitizeFileName(displayName)
+        if (!safeName.lowercase().endsWith(".onnx")) {
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Selected file is not an .onnx model: $displayName"
+            )
+        }
+
+        // Check for companion external weight files (.onnx.data, .data, etc.) in the same folder
+        val stem = safeName.removeSuffix(".onnx").removeSuffix(".ONNX")
+        val localCompanions = sourceFile?.parentFile?.listFiles()?.filter { sibling ->
+            sibling.isFile && sibling.absolutePath != sourceFile.absolutePath &&
+                isCompanionWeightFile(sibling.name.lowercase()) &&
+                (sibling.name.startsWith(stem, ignoreCase = true) || sibling.name.lowercase().endsWith(".onnx.data"))
+        }.orEmpty()
+
+        val importedMeta: OnnxModelMetadata
+        if (localCompanions.isNotEmpty() && sourceFile != null) {
+            val bundleDir = allocateUniqueBundleDir(stem)
+            val destOnnx = File(bundleDir, safeName)
+            copyFileStreaming(sourceFile, destOnnx)
+            for (companion in localCompanions) {
+                copyFileStreaming(companion, File(bundleDir, companion.name))
+            }
+            if (!destOnnx.exists() || destOnnx.length() <= 16L) {
+                runCatching { bundleDir.deleteRecursively() }
+                return@withContext ImportModelsResult(
+                    imported = emptyList(),
+                    skippedCount = 1,
+                    errorMessage = "Model file $displayName is empty or invalid."
+                )
+            }
+            importedMeta = DynamicOnnxEngine.inspectModelFileLightweight(destOnnx)
+        } else {
+            val destFile = allocateUniqueModelFile(safeName)
+            if (sourceFile != null) {
+                copyFileStreaming(sourceFile, destFile)
+            } else {
+                val opened = context.contentResolver.openInputStream(sourceUri!!)
+                    ?: return@withContext ImportModelsResult(
+                        imported = emptyList(),
+                        skippedCount = 1,
+                        errorMessage = "Cannot open $displayName."
+                    )
+                opened.use { stream ->
+                    streamToFile(stream, destFile)
+                }
+            }
+            if (!destFile.exists() || destFile.length() <= 16L) {
+                runCatching { destFile.delete() }
+                return@withContext ImportModelsResult(
+                    imported = emptyList(),
+                    skippedCount = 1,
+                    errorMessage = "Model file $displayName is empty or invalid."
+                )
+            }
+            importedMeta = DynamicOnnxEngine.inspectModelFileLightweight(destFile)
+        }
+
+        persistImported(listOf(importedMeta))
+        refreshModels()
+        ImportModelsResult(imported = listOf(importedMeta), skippedCount = 0)
+    }
+
+    suspend fun importExtractedModelDirectory(
+        extractedRoot: File,
+        archiveDisplayName: String
+    ): ImportModelsResult = withContext(Dispatchers.IO) {
+        if (!modelsDir.exists()) modelsDir.mkdirs()
+        val onnxFiles = extractedRoot.walkTopDown()
+            .filter { it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 16L }
+            .toList()
+        if (onnxFiles.isEmpty()) {
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "No .onnx models found inside $archiveDisplayName."
+            )
+        }
+
+        val archiveStem = sanitizeFileName(archiveDisplayName.substringBeforeLast('.').ifBlank { "onnx_bundle" })
+        val bundleDir = allocateUniqueBundleDir(archiveStem)
+        if (!extractedRoot.renameTo(bundleDir)) {
+            extractedRoot.copyRecursively(bundleDir, overwrite = false)
+            runCatching { extractedRoot.deleteRecursively() }
+        }
+
+        val finalOnnxFiles = bundleDir.walkTopDown()
+            .filter { it.isFile && it.extension.equals("onnx", ignoreCase = true) && it.length() > 16L }
+            .toList()
+
+        if (finalOnnxFiles.isEmpty()) {
+            runCatching { bundleDir.deleteRecursively() }
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Failed to finalize extracted ONNX files from $archiveDisplayName."
+            )
+        }
+
+        val imported = finalOnnxFiles.map { file ->
+            DynamicOnnxEngine.inspectModelFileLightweight(file)
+        }
+        persistImported(imported)
+        refreshModels()
+        ImportModelsResult(imported = imported, skippedCount = 0)
+    }
+
+    private fun allocateUniqueModelFile(safeName: String): File {
+        val candidate = File(modelsDir, safeName)
+        if (!candidate.exists()) return candidate
+        val stem = safeName.substringBeforeLast('.')
+        val ext = safeName.substringAfterLast('.', "onnx")
+        var idx = 2
+        while (true) {
+            val next = File(modelsDir, "${stem}_$idx.$ext")
+            if (!next.exists()) return next
+            idx++
+        }
+    }
+
+    private fun allocateUniqueBundleDir(stem: String): File {
+        val dir = File(modelsDir, "${sanitizeFileName(stem)}_${UUID.randomUUID().toString().take(8)}")
+        dir.mkdirs()
+        return dir
+    }
+
+    private fun copyFileStreaming(src: File, dst: File) {
+        dst.parentFile?.mkdirs()
+        val tmp = File(dst.parentFile, ".tmp_${UUID.randomUUID()}_${dst.name}")
+        FileInputStream(src).use { input ->
+            FileOutputStream(tmp).use { output ->
+                input.copyTo(output, bufferSize = STREAM_BUFFER_BYTES)
+            }
+        }
+        if (!tmp.renameTo(dst)) {
+            tmp.copyTo(dst, overwrite = false)
+            runCatching { tmp.delete() }
+        }
+    }
+
     private fun isCompanionWeightFile(lowerName: String): Boolean {
         if (lowerName.endsWith(".onnx.data") || lowerName.endsWith(".onnx_data")) return true
         if (SHARDED_DATA_REGEX.matches(lowerName)) return true
@@ -282,14 +441,13 @@ class BgModelRepository(private val context: Context) {
             meta.filePath.isNotBlank() && File(meta.filePath).exists()
         }.toMutableList()
         for (item in imported) {
-            val oldDuplicates = current.filter { it.id == item.id || it.fileName == item.fileName }
-            for (dup in oldDuplicates) {
-                if (dup.filePath != item.filePath) {
-                    deleteModelFiles(File(dup.filePath), current.filter { it !in oldDuplicates } + item)
-                }
+            val resolvedItem = if (current.any { it.id == item.id && it.filePath != item.filePath }) {
+                item.copy(id = "imported:${File(item.filePath).name}_${UUID.randomUUID().toString().take(4)}")
+            } else {
+                item
             }
-            current.removeAll { it.id == item.id || it.fileName == item.fileName }
-            current.add(0, item)
+            current.removeAll { it.id == resolvedItem.id && it.filePath == resolvedItem.filePath }
+            current.add(0, resolvedItem)
         }
         saveRegistry(current)
     }

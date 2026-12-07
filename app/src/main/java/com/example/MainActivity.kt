@@ -6,8 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
-import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -28,8 +27,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppThemeMode
+import com.example.importer.UniversalImportContext
 import com.example.ui.StudioViewModel
 import com.example.ui.components.FontLibrarySheet
+import com.example.ui.components.UniversalImportSheet
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SavedMediaScreen
@@ -81,6 +82,7 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val universalImportState by viewModel.universalImportState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -109,25 +111,11 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         if (uri != null) viewModel.applyBackgroundImageFromUri(uri)
     }
 
-    // Unified SAF Multi-Document Picker for Fonts (TTF/OTF/TTC/WOFF) and Archives (ZIP/RAR/7Z/TAR/etc.)
-    val fontFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) viewModel.importAnyFontsOrArchives(uris)
-    }
-
-    // SAF Document Picker for Compressed Font Archives (ZIP, RAR, 7Z, TAR, GZ, BZ2, XZ)
-    val fontArchiveLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.importAnyFontsOrArchives(listOf(uri))
-    }
-
-    // Unified SAF Picker for ONNX Models (.onnx) and ZIP Archives (.zip) containing ONNX models
-    val bgModelFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) viewModel.importBgRemovalModelsOrZips(uris)
+    // Optional SAF folder access grant invoked only inside our in-app browser when user adds a folder
+    val safFolderAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) viewModel.onSafTreeGranted(treeUri)
     }
 
     val isSystemDark = isSystemInDarkTheme()
@@ -149,6 +137,7 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     themeMode = settings.themeMode,
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearBanner = { viewModel.clearBanner() },
+                    onImportClick = { viewModel.openUniversalImport(UniversalImportContext.ALL) },
                     onSavedMediaClick = {
                         viewModel.refreshSavedMedia()
                         navController.navigate(SavedMediaRoute)
@@ -213,13 +202,13 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     },
                     onOpenFontLibrary = { showFontLibrarySheet = true },
                     onImportFontsClick = {
-                        fontFilesLauncher.launch(arrayOf("*/*"))
+                        viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
                     },
                     onImportArchiveClick = {
-                        fontArchiveLauncher.launch(arrayOf("*/*"))
+                        viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
                     },
                     onImportBgModelsClick = {
-                        bgModelFilesLauncher.launch(arrayOf("*/*"))
+                        viewModel.openUniversalImport(UniversalImportContext.MODELS_ONLY)
                     }
                 )
             }
@@ -237,10 +226,10 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     viewModel.applyFontGloballyAndToSelection(fontId)
                 },
                 onImportFontsClick = {
-                    fontFilesLauncher.launch(arrayOf("*/*"))
+                    viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
                 },
                 onImportArchiveClick = {
-                    fontArchiveLauncher.launch(arrayOf("*/*"))
+                    viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
                 },
                 onDeleteFont = { viewModel.deleteImportedFont(it) },
                 onClearImportStatus = { viewModel.fontRepository.clearImportProgressMessage() },
@@ -248,5 +237,19 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                 onDismiss = { showFontLibrarySheet = false }
             )
         }
+
+        UniversalImportSheet(
+            state = universalImportState,
+            onSelectTab = { viewModel.selectUniversalImportTab(it) },
+            onSelectSortOrder = { viewModel.setUniversalImportSortOrder(it) },
+            onNavigateDirectory = { viewModel.navigateToUniversalDirectory(it) },
+            onNavigateBreadcrumb = { viewModel.navigateToUniversalBreadcrumb(it) },
+            onNavigateUpDirectory = { viewModel.navigateUpUniversalDirectory() },
+            onImportItem = { viewModel.importUniversalItem(it) },
+            onGrantFolderAccess = { safFolderAccessLauncher.launch(null) },
+            onRefresh = { viewModel.refreshUniversalImportBrowser() },
+            onClearStatus = { viewModel.clearUniversalImportStatus() },
+            onDismiss = { viewModel.closeUniversalImport() }
+        )
     }
 }

@@ -313,7 +313,7 @@ fun FontLibrarySheet(
                                 .padding(14.dp)
                         ) {
                             Text(
-                                text = "No imported fonts yet. Tap Import above to load .ttf, .otf, .ttc, .woff, or font archives (.zip, .rar, .7z, .tar).",
+                                text = "No imported fonts yet. Tap Import above to browse .ttf or .otf fonts, or archives (.zip, .rar, .tar).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

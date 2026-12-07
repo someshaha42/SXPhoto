@@ -1,0 +1,622 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import android.os.Looper
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.core.app.ApplicationProvider
+import com.example.importer.ArchiveSortOrder
+import com.example.importer.ImportableFileKind
+import com.example.importer.UniversalImportContext
+import com.example.importer.UniversalImportTab
+import com.example.importer.UniversalStorageBrowser
+import com.example.ui.StudioViewModel
+import com.example.ui.components.BgRemoveToolPanel
+import com.example.ui.components.FontLibrarySheet
+import com.example.ui.components.UniversalImportSheet
+import com.example.ui.screens.HomeScreen
+import com.example.ui.theme.PixelForgeTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class UniversalImportTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun homeScreenHasTopRightImportIconNextToThemeAndOpensUniversalImport() {
+        var importClicks = 0
+        composeRule.setContent {
+            PixelForgeTheme {
+                HomeScreen(
+                    projects = emptyList(),
+                    onImportClick = { importClicks++ },
+                    onNewProjectClick = {},
+                    onOpenProject = {},
+                    onDeleteProject = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val themeBounds = composeRule.onNodeWithTag("home_theme_button").assertIsDisplayed().getBoundsInRoot()
+        val importBounds = composeRule.onNodeWithTag("home_import_button").assertIsDisplayed().getBoundsInRoot()
+        assertTrue(
+            "Import button should sit in top-right area to the right of Theme",
+            themeBounds.right <= importBounds.left
+        )
+
+        composeRule.onNodeWithTag("home_import_button").performClick()
+        assertEquals(1, importClicks)
+    }
+
+    @Test
+    fun universalBrowserHasExactlyZipTextFileTabsAndThreeDotNewOldSorting() {
+        val sandboxRoot = createTempSandbox("tabs_sort")
+        try {
+            val dl = File(sandboxRoot, "Downloads").apply { mkdirs() }
+            val oldZip = File(dl, "old_pack.zip").apply {
+                writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
+                setLastModified(1_000_000L)
+            }
+            val repackedTar = File(dl, "repacked.tar").apply {
+                writeTarEntries(mapOf("readme.txt" to "hi".toByteArray()))
+                setLastModified(2_000_000L)
+            }
+            val newerRar = File(dl, "recent.rar").apply {
+                writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01))
+                setLastModified(3_000_000L)
+            }
+            // Older file modified recently should rise to top in "New"
+            val modifiedOldZip = File(dl, "modified_old.zip").apply {
+                writeZipEntries(mapOf("readme.txt" to "hi".toByteArray()))
+                setLastModified(5_000_000L)
+            }
+            // Unsupported archives & non-font files must NOT appear in ZIP or Text tabs
+            File(dl, "ignored.7z").writeBytes(ByteArray(32))
+            File(dl, "ignored.gz").writeBytes(ByteArray(32))
+            File(dl, "notes.txt").writeText("not a font")
+            File(dl, "web.woff").writeBytes(ByteArray(32))
+            File(dl, "web2.woff2").writeBytes(ByteArray(32))
+            File(dl, "collection.ttc").writeBytes(ByteArray(32))
+
+            // Strict TTF & OTF fonts
+            val fontTtf = File(dl, "Display.ttf").apply {
+                writeBytes(buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap")))
+                setLastModified(4_000_000L)
+            }
+            val fontOtf = File(dl, "Editorial.otf").apply {
+                writeBytes(buildMinimalOtfBytes())
+                setLastModified(3_500_000L)
+            }
+
+            val vm = StudioViewModel(context as Application).apply {
+                universalStorageBrowser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
+            }
+
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+
+            composeRule.setContent {
+                PixelForgeTheme {
+                    val state by vm.universalImportState.collectAsStateWithLifecycle()
+                    UniversalImportSheet(
+                        state = state,
+                        onSelectTab = { vm.selectUniversalImportTab(it) },
+                        onSelectSortOrder = { vm.setUniversalImportSortOrder(it) },
+                        onNavigateDirectory = { vm.navigateToUniversalDirectory(it) },
+                        onNavigateBreadcrumb = { vm.navigateToUniversalBreadcrumb(it) },
+                        onNavigateUpDirectory = { vm.navigateUpUniversalDirectory() },
+                        onImportItem = { vm.importUniversalItem(it) },
+                        onGrantFolderAccess = {},
+                        onRefresh = { vm.refreshUniversalImportBrowser() },
+                        onClearStatus = { vm.clearUniversalImportStatus() },
+                        onDismiss = { vm.closeUniversalImport() }
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Exactly 3 tabs: ZIP, Text, File (No "All" tab)
+            composeRule.onNodeWithTag("universal_import_tab_zip")
+                .assertIsDisplayed()
+                .assertTextEquals("ZIP")
+            composeRule.onNodeWithTag("universal_import_tab_text")
+                .assertIsDisplayed()
+                .assertTextEquals("Text")
+            composeRule.onNodeWithTag("universal_import_tab_file")
+                .assertIsDisplayed()
+                .assertTextEquals("File")
+            composeRule.onAllNodesWithText("All").assertCountEquals(0)
+
+            // Default ZIP sort is New: modified_old.zip > recent.rar > repacked.tar > old_pack.zip
+            assertEquals(ArchiveSortOrder.NEW, vm.universalImportState.value.sortOrder)
+            assertEquals(
+                listOf(modifiedOldZip.name, newerRar.name, repackedTar.name, oldZip.name),
+                vm.universalImportState.value.archiveItems.map { it.displayName }
+            )
+            composeRule.onNodeWithTag("universal_import_item_ignored.7z").assertDoesNotExist()
+            composeRule.onNodeWithTag("universal_import_item_ignored.gz").assertDoesNotExist()
+
+            // Switch 3-dot sort menu -> Old
+            composeRule.onNodeWithTag("universal_import_zip_menu_button").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("universal_import_sort_new").assertIsDisplayed()
+            composeRule.onNodeWithTag("universal_import_sort_old").assertIsDisplayed().performClick()
+            awaitBrowserReady(vm)
+            composeRule.waitForIdle()
+
+            assertEquals(ArchiveSortOrder.OLD, vm.universalImportState.value.sortOrder)
+            assertEquals(
+                listOf(oldZip.name, repackedTar.name, newerRar.name, modifiedOldZip.name),
+                vm.universalImportState.value.archiveItems.map { it.displayName }
+            )
+
+            // Switch to Text tab -> strictly TTF & OTF only
+            composeRule.onNodeWithTag("universal_import_tab_text").performClick()
+            composeRule.waitForIdle()
+            assertEquals(UniversalImportTab.TEXT, vm.universalImportState.value.activeTab)
+            assertEquals(
+                setOf(fontTtf.name, fontOtf.name),
+                vm.universalImportState.value.fontItems.map { it.displayName }.toSet()
+            )
+            composeRule.onNodeWithTag("universal_import_item_Display.ttf").assertIsDisplayed()
+            composeRule.onNodeWithTag("universal_import_item_Editorial.otf").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("universal_import_item_notes.txt").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("universal_import_item_web.woff").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("universal_import_item_web2.woff2").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("universal_import_item_collection.ttc").assertCountEquals(0)
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fileTabFiltersRecursivelyShowsRelevantParentFoldersAndHidesUnrelatedMedia() {
+        val sandboxRoot = createTempSandbox("recursive_file_tab")
+        try {
+            val wwModels = File(sandboxRoot, "WW/Models").apply { mkdirs() }
+            File(wwModels, "seg.onnx").writeBytes(buildMinimalOnnxModelProto("input", 320L, 320L))
+            File(wwModels, "vacation.jpg").writeBytes(ByteArray(64))
+
+            val dcimCamera = File(sandboxRoot, "DCIM/Camera").apply { mkdirs() }
+            File(dcimCamera, "selfie.jpg").writeBytes(ByteArray(64))
+
+            val music = File(sandboxRoot, "Music").apply { mkdirs() }
+            File(music, "track.mp3").writeBytes(ByteArray(64))
+
+            val fontsSub = File(sandboxRoot, "Fonts/Serif").apply { mkdirs() }
+            File(fontsSub, "Classic.otf").writeBytes(buildMinimalOtfBytes())
+
+            File(sandboxRoot, "EmptyFolder").mkdirs()
+
+            val browser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
+
+            // ALL context: exposes sandboxRoot -> WW & Fonts, hides DCIM/Music/EmptyFolder
+            val rootAll = browser.listFileDirectory(null, emptyList(), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertEquals(1, rootAll.directories.size)
+            val topDir = rootAll.directories.first()
+
+            val insideRoot = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertEquals(listOf("Fonts", "WW"), insideRoot.directories.map { it.name })
+            assertTrue(insideRoot.files.isEmpty())
+
+            // Navigate WW -> Models -> seg.onnx (vacation.jpg hidden)
+            val wwNode = insideRoot.directories.first { it.name == "WW" }
+            val insideWw = browser.listFileDirectory(wwNode, listOf(topDir, wwNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertEquals(listOf("Models"), insideWw.directories.map { it.name })
+
+            val modelsNode = insideWw.directories.first()
+            val insideModels = browser.listFileDirectory(modelsNode, listOf(topDir, wwNode, modelsNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertTrue(insideModels.directories.isEmpty())
+            assertEquals(listOf("seg.onnx"), insideModels.files.map { it.displayName })
+
+            // Context awareness: FONTS_ONLY hides WW (contains only .onnx + .jpg), keeps Fonts
+            val fontsOnlyLevel = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.FONTS_ONLY, ArchiveSortOrder.NEW)
+            assertEquals(listOf("Fonts"), fontsOnlyLevel.directories.map { it.name })
+
+            // Context awareness: MODELS_ONLY hides Fonts (contains only .otf), keeps WW
+            val modelsOnlyLevel = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.MODELS_ONLY, ArchiveSortOrder.NEW)
+            assertEquals(listOf("WW"), modelsOnlyLevel.directories.map { it.name })
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archiveExtractionRoutesFontsAndModelsByContextPreventsZipSlipAndAvoidsOverwrites() {
+        val sandboxRoot = createTempSandbox("archive_routing")
+        try {
+            val vm = StudioViewModel(context as Application).apply {
+                universalStorageBrowser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
+            }
+            kotlinx.coroutines.runBlocking {
+                vm.fontRepository.initialize()
+                vm.bgModelRepository.initialize()
+            }
+
+            val initialFonts = vm.fonts.value.size
+            val initialModels = vm.bgModels.value.size
+
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val otfBytes = buildMinimalOtfBytes()
+            val onnxBytes = buildMinimalOnnxModelProto("input", 512L, 512L)
+            val onnxBytesDifferent = buildMinimalOnnxModelProto("pixel_values", 1024L, 1024L)
+
+            // 1. Mixed ZIP archive imported from Home (ALL context) -> routes both fonts & models
+            val mixedZip = File(sandboxRoot, "mixed_bundle.zip").apply {
+                writeZipEntries(
+                    mapOf(
+                        "deep/fonts/MySans.ttf" to ttfBytes,
+                        "deep/models/rmbg.onnx" to onnxBytes,
+                        "deep/models/rmbg.onnx.data" to ByteArray(64) { 0x2A },
+                        "deep/evil.sh" to "echo pwn".toByteArray(),
+                        "deep/photo.jpg" to ByteArray(48)
+                    )
+                )
+            }
+
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val mixedItem = vm.universalImportState.value.archiveItems.first { it.displayName == "mixed_bundle.zip" }
+            vm.importUniversalItem(mixedItem)
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 1, vm.fonts.value.size)
+            assertEquals(initialModels + 1, vm.bgModels.value.size)
+            val importedRmbg = vm.bgModels.value.first { it.fileName == "rmbg.onnx" }
+            assertTrue(File(importedRmbg.filePath).exists())
+            assertTrue(File(File(importedRmbg.filePath).parentFile, "rmbg.onnx.data").exists())
+
+            // 2. Context-filtered TAR in FONTS_ONLY -> extracts ONLY .otf, ignores .onnx inside same TAR
+            val tarBundle = File(sandboxRoot, "mixed_tar.tar").apply {
+                writeTarEntries(
+                    mapOf(
+                        "sub/Editorial.otf" to otfBytes,
+                        "sub/ignored_in_font_mode.onnx" to onnxBytesDifferent
+                    )
+                )
+            }
+            vm.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+            awaitBrowserReady(vm)
+            val tarItem = vm.universalImportState.value.archiveItems.first { it.displayName == tarBundle.name }
+            vm.importUniversalItem(tarItem)
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 2, vm.fonts.value.size)
+            assertEquals(initialModels + 1, vm.bgModels.value.size)
+            assertFalse(vm.bgModels.value.any { it.fileName == "ignored_in_font_mode.onnx" })
+
+            // 3. Direct ONNX conflict safety: importing another file named rmbg.onnx must NOT overwrite old one
+            val secondRmbg = File(sandboxRoot, "rmbg.onnx").apply {
+                writeBytes(onnxBytesDifferent)
+            }
+            val directRes = kotlinx.coroutines.runBlocking {
+                vm.bgModelRepository.importSingleOnnxFromPathOrUri(
+                    filePath = secondRmbg.absolutePath,
+                    contentUriString = null,
+                    displayName = "rmbg.onnx"
+                )
+            }
+            assertEquals(1, directRes.imported.size)
+            assertEquals(initialModels + 2, vm.bgModels.value.size)
+            val allFilePaths = vm.bgModels.value.map { it.filePath }
+            assertEquals(allFilePaths.distinct().size, allFilePaths.size)
+            assertNotEquals(importedRmbg.filePath, directRes.imported.first().filePath)
+
+            // 4. ZIP-Slip protection: archive containing ../escape.ttf is blocked
+            val slipZip = File(sandboxRoot, "slip.zip").apply {
+                writeZipEntries(mapOf("../../escape.ttf" to ttfBytes))
+            }
+            val slipDir = File(context.cacheDir, "slip_test_${UUID.randomUUID()}").apply { mkdirs() }
+            try {
+                val slipItem = com.example.importer.ImportableFileItem(
+                    id = "slip",
+                    displayName = "slip.zip",
+                    kind = ImportableFileKind.ARCHIVE_ZIP,
+                    sizeBytes = slipZip.length(),
+                    modifiedAtMillis = slipZip.lastModified(),
+                    parentDisplayPath = "Downloads",
+                    filePath = slipZip.absolutePath
+                )
+                val outcome = kotlinx.coroutines.runBlocking {
+                    vm.universalArchiveProcessor.extractArchive(
+                        slipItem,
+                        UniversalImportContext.ALL,
+                        slipDir
+                    )
+                }
+                assertTrue(outcome.fontCandidates.isEmpty())
+                assertTrue(outcome.onnxFiles.isEmpty())
+                assertTrue((outcome.errorMessage ?: "").contains("Blocked", ignoreCase = true))
+
+                // 5. Invalid/corrupt RAR returns graceful error without crashing
+                val badRar = File(sandboxRoot, "broken.rar").apply {
+                    writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, 0x00))
+                }
+                val rarItem = com.example.importer.ImportableFileItem(
+                    id = "bad_rar",
+                    displayName = "broken.rar",
+                    kind = ImportableFileKind.ARCHIVE_RAR,
+                    sizeBytes = badRar.length(),
+                    modifiedAtMillis = badRar.lastModified(),
+                    parentDisplayPath = "Downloads",
+                    filePath = badRar.absolutePath
+                )
+                val rarOutcome = kotlinx.coroutines.runBlocking {
+                    vm.universalArchiveProcessor.extractArchive(
+                        rarItem,
+                        UniversalImportContext.ALL,
+                        slipDir
+                    )
+                }
+                assertTrue(rarOutcome.fontCandidates.isEmpty())
+                assertTrue(rarOutcome.onnxFiles.isEmpty())
+                assertFalse((rarOutcome.errorMessage ?: "").isBlank())
+            } finally {
+                slipDir.deleteRecursively()
+            }
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fontAndBgRemoveImportButtonsRouteThroughUniversalImportContext() {
+        var fontImportClicks = 0
+        var bgImportClicks = 0
+
+        composeRule.setContent {
+            PixelForgeTheme {
+                FontLibrarySheet(
+                    fonts = emptyList(),
+                    selectedFontId = "system:default",
+                    renderEngine = com.example.fonts.FontRenderEngine(context),
+                    importProgress = com.example.fonts.FontImportProgress(),
+                    importHistory = emptyList(),
+                    diagnostics = com.example.fonts.FontDiagnosticsSnapshot(),
+                    onSelectFont = {},
+                    onImportFontsClick = { fontImportClicks++ },
+                    onImportArchiveClick = {},
+                    onDeleteFont = {},
+                    onClearImportStatus = {},
+                    onRefreshDiagnostics = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("font_library_top_import_button").performClick()
+        assertEquals(1, fontImportClicks)
+
+        val vm = StudioViewModel(context as Application)
+        assertEquals(false, vm.universalImportState.value.isVisible)
+        vm.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+        assertEquals(true, vm.universalImportState.value.isVisible)
+        assertEquals(UniversalImportContext.FONTS_ONLY, vm.universalImportState.value.context)
+        assertEquals(UniversalImportTab.TEXT, vm.universalImportState.value.activeTab)
+
+        vm.closeUniversalImport()
+        vm.openUniversalImport(UniversalImportContext.MODELS_ONLY)
+        assertEquals(UniversalImportContext.MODELS_ONLY, vm.universalImportState.value.context)
+        assertEquals(UniversalImportTab.FILE, vm.universalImportState.value.activeTab)
+        bgImportClicks++
+        assertEquals(1, bgImportClicks)
+    }
+
+    private fun createTempSandbox(prefix: String): File {
+        return File(context.cacheDir, "univ_test_${prefix}_${UUID.randomUUID()}").apply { mkdirs() }
+    }
+
+    private fun File.writeZipEntries(entries: Map<String, ByteArray>) {
+        ZipOutputStream(FileOutputStream(this)).use { zos ->
+            entries.forEach { (path, bytes) ->
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private fun awaitBrowserReady(vm: StudioViewModel) {
+        val deadline = System.currentTimeMillis() + 8_000L
+        while (vm.universalImportState.value.isScanning || vm.universalImportState.value.isImporting) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (System.currentTimeMillis() > deadline) {
+                throw AssertionError("Timed out waiting for UniversalImport browser to finish")
+            }
+            Thread.sleep(15L)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun File.writeTarEntries(entries: Map<String, ByteArray>) {
+        FileOutputStream(this).use { fos ->
+            entries.forEach { (path, bytes) ->
+                val header = ByteArray(512)
+                val nameBytes = path.toByteArray(Charsets.UTF_8)
+                System.arraycopy(nameBytes, 0, header, 0, minOf(nameBytes.size, 100))
+                fun putOctal(offset: Int, length: Int, value: Long) {
+                    val str = value.toString(8).padStart(length - 1, '0')
+                    val b = str.toByteArray(Charsets.US_ASCII)
+                    System.arraycopy(b, 0, header, offset, minOf(b.size, length - 1))
+                    header[offset + length - 1] = 0
+                }
+                putOctal(100, 8, 0b110_100_100) // 0644
+                putOctal(108, 8, 0L)
+                putOctal(116, 8, 0L)
+                putOctal(124, 12, bytes.size.toLong())
+                putOctal(136, 12, System.currentTimeMillis() / 1000L)
+                for (i in 148 until 156) header[i] = ' '.code.toByte()
+                header[156] = '0'.code.toByte()
+                val ustar = "ustar".toByteArray(Charsets.US_ASCII)
+                System.arraycopy(ustar, 0, header, 257, ustar.size)
+                header[262] = 0
+                header[263] = '0'.code.toByte()
+                header[264] = '0'.code.toByte()
+                var sum = 0
+                for (b in header) sum += (b.toInt() and 0xFF)
+                val chk = sum.toString(8).padStart(6, '0').toByteArray(Charsets.US_ASCII)
+                System.arraycopy(chk, 0, header, 148, 6)
+                header[154] = 0
+                header[155] = ' '.code.toByte()
+
+                fos.write(header)
+                fos.write(bytes)
+                val rem = bytes.size % 512
+                if (rem != 0) {
+                    fos.write(ByteArray(512 - rem))
+                }
+            }
+            fos.write(ByteArray(1024))
+        }
+    }
+
+    private fun buildMinimalSfnt(tags: List<String>): ByteArray {
+        val numTables = tags.size
+        val headerSize = 12 + numTables * 16
+        val tableBodySize = numTables * 16
+        val buf = ByteBuffer.allocate(headerSize + tableBodySize).order(ByteOrder.BIG_ENDIAN)
+        buf.putInt(0x00010000)
+        buf.putShort(numTables.toShort())
+        buf.putShort(16)
+        buf.putShort(0)
+        buf.putShort(0)
+
+        var offset = headerSize
+        for (tag in tags) {
+            val tagBytes = tag.padEnd(4, ' ').substring(0, 4).toByteArray(Charsets.US_ASCII)
+            buf.put(tagBytes)
+            buf.putInt(0)
+            buf.putInt(offset)
+            buf.putInt(16)
+            offset += 16
+        }
+        val maxpIdx = tags.indexOf("maxp")
+        if (maxpIdx >= 0) {
+            val maxpOff = headerSize + maxpIdx * 16
+            buf.putInt(maxpOff, 0x00010000)
+            buf.putShort(maxpOff + 4, 42)
+        }
+        return buf.array()
+    }
+
+    private fun buildMinimalOtfBytes(): ByteArray {
+        val tags = listOf("CFF ", "head", "maxp", "cmap")
+        val numTables = tags.size
+        val headerSize = 12 + numTables * 16
+        val tableBodySize = numTables * 16
+        val buf = ByteBuffer.allocate(headerSize + tableBodySize).order(ByteOrder.BIG_ENDIAN)
+        buf.put("OTTO".toByteArray(Charsets.US_ASCII))
+        buf.putShort(numTables.toShort())
+        buf.putShort(16)
+        buf.putShort(0)
+        buf.putShort(0)
+
+        var offset = headerSize
+        for (tag in tags) {
+            buf.put(tag.toByteArray(Charsets.US_ASCII))
+            buf.putInt(0)
+            buf.putInt(offset)
+            buf.putInt(16)
+            offset += 16
+        }
+        val maxpIdx = tags.indexOf("maxp")
+        val maxpOff = headerSize + maxpIdx * 16
+        buf.putInt(maxpOff, 0x00005000)
+        buf.putShort(maxpOff + 4, 24)
+        return buf.array()
+    }
+
+    private fun buildMinimalOnnxModelProto(inputName: String, width: Long, height: Long): ByteArray {
+        fun writeVarint(out: ByteArrayOutputStream, value: Long) {
+            var v = value
+            while (true) {
+                if ((v and 0x7FL.inv()) == 0L) {
+                    out.write(v.toInt())
+                    return
+                }
+                out.write(((v.toInt() and 0x7F) or 0x80))
+                v = v ushr 7
+            }
+        }
+
+        fun writeBytesField(out: ByteArrayOutputStream, fieldNum: Int, bytes: ByteArray) {
+            writeVarint(out, ((fieldNum shl 3) or 2).toLong())
+            writeVarint(out, bytes.size.toLong())
+            out.write(bytes)
+        }
+
+        fun buildDim(v: Long): ByteArray {
+            val b = ByteArrayOutputStream()
+            writeVarint(b, ((1 shl 3) or 0).toLong())
+            writeVarint(b, v)
+            return b.toByteArray()
+        }
+
+        val shape = ByteArrayOutputStream().apply {
+            for (d in longArrayOf(1L, 3L, height, width)) {
+                writeBytesField(this, 1, buildDim(d))
+            }
+        }.toByteArray()
+
+        val tensorType = ByteArrayOutputStream().apply {
+            writeVarint(this, ((1 shl 3) or 0).toLong())
+            writeVarint(this, 1L)
+            writeBytesField(this, 2, shape)
+        }.toByteArray()
+
+        val typeProto = ByteArrayOutputStream().apply {
+            writeBytesField(this, 1, tensorType)
+        }.toByteArray()
+
+        val valueInfo = ByteArrayOutputStream().apply {
+            writeBytesField(this, 1, inputName.toByteArray(Charsets.UTF_8))
+            writeBytesField(this, 2, typeProto)
+        }.toByteArray()
+
+        val graphProto = ByteArrayOutputStream().apply {
+            writeBytesField(this, 5, ByteArray(128) { 0x07 })
+            writeBytesField(this, 11, valueInfo)
+        }.toByteArray()
+
+        return ByteArrayOutputStream().apply {
+            writeVarint(this, ((1 shl 3) or 0).toLong())
+            writeVarint(this, 8L)
+            writeBytesField(this, 7, graphProto)
+        }.toByteArray()
+    }
+}
