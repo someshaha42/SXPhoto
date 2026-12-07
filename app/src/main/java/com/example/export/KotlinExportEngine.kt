@@ -318,22 +318,43 @@ class KotlinExportEngine(private val context: Context) {
                 customWorldBounds = customWorldBounds
             )
 
-            FileOutputStream(outFile).use { fos ->
-                TiledPngWriter(fos, plan.width, plan.height).use { pngWriter ->
-                    pngWriter.writeHeader()
-                    renderTiledBands(
-                        plan = plan,
-                        document = document,
-                        fontRenderEngine = fontRenderEngine,
-                        assetCache = assetCache,
-                        opaqueWhiteBackground = false
-                    ) { _, rows, argbBand ->
-                        pngWriter.writeArgbBand(argbBand, rows)
+            outFile.parentFile?.let { if (!it.exists() && !it.mkdirs()) throw java.io.IOException("Cannot create export dir") }
+            val tmpFile = File(outFile.parentFile ?: outFile.absoluteFile.parentFile, ".${outFile.name}.${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    TiledPngWriter(fos, plan.width, plan.height).use { pngWriter ->
+                        pngWriter.writeHeader()
+                        renderTiledBands(
+                            plan = plan,
+                            document = document,
+                            fontRenderEngine = fontRenderEngine,
+                            assetCache = assetCache,
+                            opaqueWhiteBackground = false
+                        ) { _, rows, argbBand ->
+                            pngWriter.writeArgbBand(argbBand, rows)
+                        }
+                        pngWriter.finish()
                     }
-                    pngWriter.finish()
+                    runCatching { fos.fd.sync() }
+                }
+                if (!tmpFile.exists() || tmpFile.length() <= 24L) {
+                    throw java.io.IOException("Exported PNG '${outFile.name}' is empty or truncated.")
+                }
+                if (outFile.exists() && !outFile.delete()) {
+                    throw java.io.IOException("Unable to replace existing export file '${outFile.name}'.")
+                }
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                }
+                if (!outFile.exists() || outFile.length() <= 24L) {
+                    throw java.io.IOException("Failed to finalize exported PNG '${outFile.name}'.")
+                }
+                plan.width to plan.height
+            } finally {
+                if (tmpFile.exists()) {
+                    runCatching { tmpFile.delete() }
                 }
             }
-            plan.width to plan.height
         } finally {
             assetCache.releaseAll()
         }

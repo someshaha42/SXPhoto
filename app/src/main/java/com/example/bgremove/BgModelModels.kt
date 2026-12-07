@@ -31,7 +31,15 @@ data class OnnxModelMetadata(
     val isFloat16: Boolean = false,
     val isUint8: Boolean = false,
     val normalization: OnnxNormalizationMode = OnnxNormalizationMode.AUTO,
-    val addedAtMillis: Long = 0L
+    val addedAtMillis: Long = 0L,
+    val isBgr: Boolean = false,
+    val channels: Int = 3,
+    val opsetVersion: Int = 0,
+    val externalDataFiles: List<String> = emptyList(),
+    val operatorTypes: List<String> = emptyList(),
+    val customMean: List<Float> = emptyList(),
+    val customStd: List<Float> = emptyList(),
+    val preferredProvider: String = "AUTO"
 ) {
     val totalSizeBytes: Long
         get() = (fileSizeBytes.coerceAtLeast(0L) + externalDataSizeBytes.coerceAtLeast(0L))
@@ -51,6 +59,19 @@ data class OnnxModelMetadata(
             }
         }
 }
+
+data class BgInferenceMetrics(
+    val coldLoadMs: Long = 0L,
+    val inferenceMs: Long = 0L,
+    val postProcessMs: Long = 0L,
+    val peakHeapDeltaBytes: Long = 0L,
+    val executionProvider: String = "CPU",
+    val usedWidth: Int = 0,
+    val usedHeight: Int = 0,
+    val layout: String = "NCHW",
+    val dtype: String = "FLOAT",
+    val qualityScore: Float = 0f
+)
 
 data class ImportModelsResult(
     val imported: List<OnnxModelMetadata>,

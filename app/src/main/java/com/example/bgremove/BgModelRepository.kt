@@ -232,10 +232,12 @@ class BgModelRepository(private val context: Context) {
                     targetFile.parentFile?.mkdirs()
 
                     FileOutputStream(targetFile).use { fos ->
+                        var entryBytes = 0L
                         while (true) {
                             val r = zis.read(buffer)
                             if (r <= 0) break
                             fos.write(buffer, 0, r)
+                            entryBytes += r
                         }
                     }
 
@@ -310,12 +312,21 @@ class BgModelRepository(private val context: Context) {
                     meta.isUint8 -> " U8"
                     else -> ""
                 }
+                val colorTag = if (meta.isBgr) " BGR" else ""
                 meta.copy(
                     inputWidth = width,
                     inputHeight = height,
-                    inputSpecSummary = "${width}×${height} $layout$dtype"
+                    inputSpecSummary = "${width}×${height} $layout$dtype$colorTag"
                 )
             } else meta
+        }
+        saveRegistry(current)
+        refreshModels()
+    }
+
+    suspend fun updatePreferredProvider(modelId: String, provider: String) = withContext(Dispatchers.IO) {
+        val current = loadRegistry().map { meta ->
+            if (meta.id == modelId) meta.copy(preferredProvider = provider) else meta
         }
         saveRegistry(current)
         refreshModels()
@@ -407,8 +418,8 @@ class BgModelRepository(private val context: Context) {
     }
 
     private fun sanitizeFileName(raw: String): String {
-        val cleaned = raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        return if (cleaned.isBlank()) "model_${UUID.randomUUID()}.onnx" else cleaned
+        val cleaned = raw.replace(Regex("[\\\\/\\u0000-\\u001F:*?\"<>|]"), "_").trim()
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "model_${UUID.randomUUID()}.onnx" else cleaned
     }
 
     private fun moveFileOverwrite(src: File, dst: File) {

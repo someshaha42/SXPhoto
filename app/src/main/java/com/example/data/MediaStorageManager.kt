@@ -882,10 +882,11 @@ class MediaStorageManager(private val context: Context) {
         val thumbW = if (vpRatio >= 1f) 360 else (360f * vpRatio).roundToInt().coerceIn(180, 360)
         val thumbH = if (vpRatio >= 1f) (360f / vpRatio).roundToInt().coerceIn(180, 360) else 360
         val bmp = renderProjectToBitmap(document, fontRenderEngine, thumbW, thumbH)
-        FileOutputStream(thumbFile).use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        try {
+            writeBitmapPngToFile(bmp, thumbFile)
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
         }
-        bmp.recycle()
         thumbFile.absolutePath
     }
 
@@ -934,16 +935,15 @@ class MediaStorageManager(private val context: Context) {
                 rendered
             }
 
-            FileOutputStream(outFile).use { stream ->
-                val compressFmt = if (format == ExportImageFormat.JPG) {
-                    Bitmap.CompressFormat.JPEG
+            try {
+                if (format == ExportImageFormat.PNG) {
+                    writeBitmapPngToFile(finalBitmap, outFile)
                 } else {
-                    Bitmap.CompressFormat.PNG
+                    writeBitmapCompressedAtomically(finalBitmap, Bitmap.CompressFormat.JPEG, 98, outFile)
                 }
-                val quality = if (format == ExportImageFormat.JPG) 98 else 100
-                finalBitmap.compress(compressFmt, quality, stream)
+            } finally {
+                if (!finalBitmap.isRecycled) finalBitmap.recycle()
             }
-            finalBitmap.recycle()
 
             val galleryUri = saveImageToMediaStore(outFile, fileName, format.mimeType)
             outFile to galleryUri
@@ -968,7 +968,7 @@ class MediaStorageManager(private val context: Context) {
             val safeLongEdge = targetLongEdge.coerceIn(64, 8192)
 
             val (actualW, actualH) = if (format == ExportImageFormat.PNG) {
-                exportEngine.exportLosslessPngToFile(
+                val dims = exportEngine.exportLosslessPngToFile(
                     document = document,
                     fontRenderEngine = fontRenderEngine,
                     outFile = outFile,
@@ -978,6 +978,8 @@ class MediaStorageManager(private val context: Context) {
                     cropMode = cropMode,
                     customWorldBounds = customWorldBounds
                 )
+                verifyValidPngFile(outFile)
+                dims
             } else {
                 val renderedJpg = exportEngine.renderAutoCroppedToBitmap(
                     document = document,
@@ -989,13 +991,14 @@ class MediaStorageManager(private val context: Context) {
                     cropMode = cropMode,
                     customWorldBounds = customWorldBounds
                 )
-                val w = renderedJpg.width.coerceAtLeast(1)
-                val h = renderedJpg.height.coerceAtLeast(1)
-                FileOutputStream(outFile).use { stream ->
-                    renderedJpg.compress(Bitmap.CompressFormat.JPEG, 98, stream)
+                try {
+                    val w = renderedJpg.width.coerceAtLeast(1)
+                    val h = renderedJpg.height.coerceAtLeast(1)
+                    writeBitmapCompressedAtomically(renderedJpg, Bitmap.CompressFormat.JPEG, 98, outFile)
+                    w to h
+                } finally {
+                    if (!renderedJpg.isRecycled) renderedJpg.recycle()
                 }
-                renderedJpg.recycle()
-                w to h
             }
 
             val galleryUri = saveImageToMediaStore(outFile, fileName, format.mimeType)
@@ -1306,10 +1309,92 @@ class MediaStorageManager(private val context: Context) {
     }
 
     fun writeBitmapPngToFile(bitmap: Bitmap, destFile: File) {
-        destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-        FileOutputStream(destFile).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            out.flush()
+        require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            "Cannot save PNG: bitmap is recycled or has invalid dimensions (${bitmap.width}x${bitmap.height})."
+        }
+
+        // Guarantee RGBA_8888 pixel representation so alpha transparency is never stripped or blocked by HARDWARE config
+        var tempRgbaCopy: Bitmap? = null
+        val pngSource = if (bitmap.config != Bitmap.Config.ARGB_8888) {
+            (bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Insufficient memory to prepare RGBA bitmap for PNG export."))
+                .also {
+                    it.setHasAlpha(true)
+                    tempRgbaCopy = it
+                }
+        } else {
+            bitmap
+        }
+
+        try {
+            writeBitmapCompressedAtomically(pngSource, Bitmap.CompressFormat.PNG, 100, destFile)
+            verifyValidPngFile(destFile)
+        } finally {
+            tempRgbaCopy?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    private fun writeBitmapCompressedAtomically(
+        bitmap: Bitmap,
+        format: Bitmap.CompressFormat,
+        quality: Int,
+        destFile: File
+    ) {
+        val parent = destFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw java.io.IOException("Unable to create export directory: ${parent.absolutePath}")
+        }
+        val usableBytes = parent?.usableSpace ?: 0L
+        if (usableBytes in 1L until 32_768L) {
+            throw java.io.IOException("Insufficient storage space (${usableBytes / 1024L} KB free) to save ${destFile.name}.")
+        }
+
+        val tmpFile = File(parent ?: destFile.absoluteFile.parentFile, ".${destFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                java.io.BufferedOutputStream(fos, 64 * 1024).use { bos ->
+                    val ok = bitmap.compress(format, quality, bos)
+                    bos.flush()
+                    if (!ok) {
+                        throw java.io.IOException("Bitmap.compress($format) returned false for ${destFile.name}.")
+                    }
+                }
+                runCatching { fos.fd.sync() }
+            }
+            if (!tmpFile.exists() || tmpFile.length() <= 8L) {
+                throw java.io.IOException("Encoded image file '${destFile.name}' is empty.")
+            }
+            if (destFile.exists() && !destFile.delete()) {
+                throw java.io.IOException("Unable to overwrite existing file '${destFile.name}'.")
+            }
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+            }
+            if (!destFile.exists() || destFile.length() <= 8L) {
+                throw java.io.IOException("Failed to finalize saved image '${destFile.name}'.")
+            }
+        } catch (t: Throwable) {
+            if (t is OutOfMemoryError) {
+                throw IllegalStateException("Ran out of memory while encoding '${destFile.name}'.", t)
+            }
+            throw t
+        } finally {
+            if (tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
+    private fun verifyValidPngFile(file: File) {
+        if (!file.exists() || !file.isFile || file.length() <= 24L) {
+            throw java.io.IOException("Saved PNG '${file.name}' is missing or truncated (${file.length()} bytes).")
+        }
+        val sig = ByteArray(8)
+        java.io.FileInputStream(file).use { fis ->
+            val read = fis.read(sig)
+            if (read != 8 || !sig.contentEquals(PNG_MAGIC_SIGNATURE)) {
+                throw java.io.IOException("Saved file '${file.name}' does not contain a valid PNG signature.")
+            }
         }
     }
 
@@ -1318,6 +1403,9 @@ class MediaStorageManager(private val context: Context) {
         projectId: String,
         namePrefix: String
     ): ImportedImageMeta = withContext(Dispatchers.IO) {
+        require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            "Cannot save cutout: output bitmap is invalid or recycled."
+        }
         val destFile = createProjectMediaPngFile(projectId, namePrefix)
         writeBitmapPngToFile(bitmap, destFile)
         ImportedImageMeta(
@@ -1329,6 +1417,11 @@ class MediaStorageManager(private val context: Context) {
     }
 
     companion object {
+        private val PNG_MAGIC_SIGNATURE = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47,
+            0x0D, 0x0A, 0x1A, 0x0A
+        )
+
         fun buildColorMatrix(adj: ImageAdjustments): ColorMatrix {
             val result = ColorMatrix()
 
