@@ -44,6 +44,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -598,6 +599,94 @@ class UniversalImportTest {
             assertTrue(srcOtf.exists())
         } finally {
             sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deviceWideDiscoveryScansAllVolumesAndSubdirsDeduplicatesAndSurvivesSymlinksAndErrors() {
+        val primaryVol = createTempSandbox("device_primary")
+        val secondaryVol = createTempSandbox("device_sdcard")
+        val missingVol = File(context.cacheDir, "univ_missing_${UUID.randomUUID()}")
+        try {
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val otfBytes = buildMinimalOtfBytes()
+            val onnxBytes = buildMinimalOnnxModelProto("input", 128L, 128L)
+
+            val deepCustomDir = File(primaryVol, "CustomA/Nested/Deep").apply { mkdirs() }
+            val mediaDir = File(primaryVol, "Android/media/SharedApp").apply { mkdirs() }
+            val androidDataDir = File(primaryVol, "Android/data/com.other/files").apply { mkdirs() }
+            val androidObbDir = File(primaryVol, "Android/obb/com.game").apply { mkdirs() }
+            val trashDir = File(primaryVol, ".Trash").apply { mkdirs() }
+            val secondaryModelsDir = File(secondaryVol, "Backup/Models").apply { mkdirs() }
+
+            val deepZip = File(deepCustomDir, "pack_one.zip").apply {
+                writeZipEntries(mapOf("assets/font.ttf" to ttfBytes))
+            }
+            File(mediaDir, "MediaFont.ttf").apply { writeBytes(ttfBytes) }
+            File(secondaryModelsDir, "sd_remover.onnx").apply { writeBytes(onnxBytes) }
+            File(secondaryVol, "SecondarySerif.otf").apply { writeBytes(otfBytes) }
+
+            // Restricted Android/data, Android/obb, and .Trash should be excluded
+            File(androidDataDir, "hidden_app.zip").apply {
+                writeZipEntries(mapOf("inside.ttf" to ttfBytes))
+            }
+            File(androidObbDir, "game_data.zip").apply {
+                writeZipEntries(mapOf("inside.ttf" to ttfBytes))
+            }
+            File(trashDir, "deleted_pack.zip").apply {
+                writeZipEntries(mapOf("inside.ttf" to ttfBytes))
+            }
+
+            // Create symlink loop & duplicate symlinked file (guarded if host FS restricts symlinks)
+            val loopLink = File(deepCustomDir, "loop_to_root")
+            val aliasFile = File(secondaryModelsDir, "pack_alias.zip")
+            runCatching {
+                Files.createSymbolicLink(loopLink.toPath(), primaryVol.toPath())
+                Files.createSymbolicLink(aliasFile.toPath(), deepZip.toPath())
+            }
+
+            // Include overlapping sub-root (deepCustomDir) and missing volume to verify dedupe & resilience
+            val browser = UniversalStorageBrowser(
+                context = context,
+                allFilesAccessChecker = { true },
+                customRootsProvider = { listOf(primaryVol, deepCustomDir, secondaryVol, missingVol) }
+            )
+
+            val snapshot = browser.scanFlatCollections(
+                sortOrder = ArchiveSortOrder.NEW,
+                importContext = UniversalImportContext.ALL
+            )
+
+            assertEquals(listOf("pack_one.zip"), snapshot.archives.map { it.displayName })
+            assertEquals(
+                listOf("MediaFont.ttf", "SecondarySerif.otf"),
+                snapshot.fonts.map { it.displayName }.sorted()
+            )
+            assertEquals(listOf("sd_remover.onnx"), snapshot.onnxModels.map { it.displayName })
+
+            // Verify File tab root shows both accessible volumes, skips missingVol, and ViewModel discovery
+            // stays device-wide even after opening and navigating into a single subfolder
+            val vm = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = browser
+            }
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+
+            val rootDirs = vm.universalImportState.value.fileListing.directories
+            assertEquals(2, rootDirs.size)
+            val secondaryRootNode = rootDirs.first { it.dirPath == secondaryVol.absolutePath }
+            vm.navigateToUniversalDirectory(secondaryRootNode)
+            awaitBrowserReady(vm)
+
+            // Navigating into secondaryVol in File tab must NOT restrict flat archive/font/onnx discovery
+            assertEquals(listOf("pack_one.zip"), vm.universalImportState.value.archiveItems.map { it.displayName })
+            assertEquals(2, vm.universalImportState.value.fontItems.size)
+            assertEquals(listOf("sd_remover.onnx"), vm.universalImportState.value.onnxItems.map { it.displayName })
+            assertTrue(deepZip.exists())
+        } finally {
+            primaryVol.deleteRecursively()
+            secondaryVol.deleteRecursively()
         }
     }
 

@@ -2,12 +2,12 @@ package com.example.importer
 
 import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.DocumentsContract
+import android.os.storage.StorageManager
 import android.provider.MediaStore
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 
 data class UniversalStorageSnapshot(
@@ -19,8 +19,15 @@ data class UniversalStorageSnapshot(
 )
 
 /**
- * In-app direct shared-storage scanner (`MANAGE_EXTERNAL_STORAGE` + `java.io.File`) and recursive directory browser.
- * Read-only on source storage: never modifies, renames, moves, or deletes original files.
+ * Device-wide direct shared-storage scanner (`MANAGE_EXTERNAL_STORAGE` + `java.io.File`) and
+ * recursive directory browser.
+ *
+ * Always starts discovery from the Primary Shared Storage root directory plus all accessible
+ * secondary shared storage volumes (independent of any currently selected folder or SAF URI).
+ * Handles inaccessible directories, permission errors, symbolic links, and unavailable volumes
+ * safely without terminating discovery, and deduplicates by canonical path and media fingerprint.
+ *
+ * Strictly read-only on source storage: never modifies, renames, moves, or deletes original files.
  */
 class UniversalStorageBrowser(
     private val context: Context,
@@ -29,11 +36,12 @@ class UniversalStorageBrowser(
 ) {
 
     companion object {
-        private const val MAX_SCAN_DEPTH = 16
+        private const val MAX_SCAN_DEPTH = 32
         private val ARCHIVE_EXTS = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS
         private val FONT_EXTS = ImportableFileKind.STRICT_FONT_EXTENSIONS
         private val MODEL_EXTS = ImportableFileKind.MODEL_EXTENSIONS
         private val SKIP_SYSTEM_DIRS = setOf(".thumbnails", ".trash", ".trashed", "lost.dir")
+        private val PROTECTED_ANDROID_SUBDIRS = setOf("data", "obb")
     }
 
     fun scanFlatCollections(
@@ -55,40 +63,28 @@ class UniversalStorageBrowser(
         val combinedAllowed = allowedArchives + allowedFonts + allowedModels
 
         val collectedById = LinkedHashMap<String, ImportableFileItem>()
+        val visitedCanonicalDirs = HashSet<String>()
         val seenCanonicalPaths = HashSet<String>()
 
-        // 1. Direct shared storage scan via native File API (primary when All Files Access is granted)
-        for (root in resolveFileRoots(allFilesGranted)) {
+        // 1. Device-wide recursive discovery starting from Primary Shared Storage + other accessible volumes
+        for (volumeRoot in resolveStorageRoots(allFilesGranted)) {
             collectFilesRecursive(
-                dir = root,
-                displayPrefix = displayRootLabel(root),
+                dir = volumeRoot.file,
+                displayPrefix = volumeRoot.label,
                 allowedExts = combinedAllowed,
                 depth = 0,
-                visitedCanonicalDirs = HashSet(),
+                visitedCanonicalDirs = visitedCanonicalDirs,
                 seenCanonicalFiles = seenCanonicalPaths,
                 out = collectedById
             )
         }
 
-        // 2. Include any previously persisted SAF trees if present
-        val persistedSafTrees = persistedSafRootNodes()
-        for (safRoot in persistedSafTrees) {
-            collectSafFilesRecursive(
-                treeUri = Uri.parse(safRoot.treeUriString!!),
-                documentId = safRoot.documentId!!,
-                displayPrefix = safRoot.displayPath,
-                allowedExts = combinedAllowed,
-                depth = 0,
-                visitedDocIds = HashSet(),
-                out = collectedById
-            )
-        }
-
-        // 3. Fallback MediaStore query (useful when All Files Access is denied/revoked on real device)
-        if (customRootsProvider == null) {
+        // 2. Fallback MediaStore query when direct All Files Access is not granted (or for non-File indexed items)
+        if (customRootsProvider == null && !allFilesGranted) {
             queryMediaStoreItems(
                 allowedExts = combinedAllowed,
                 seenCanonicalPaths = seenCanonicalPaths,
+                existingItems = collectedById.values,
                 out = collectedById
             )
         }
@@ -110,7 +106,7 @@ class UniversalStorageBrowser(
             fonts = fonts,
             onnxModels = onnxModels,
             isAllFilesAccessGranted = allFilesGranted,
-            grantedSafFolderCount = persistedSafTrees.size
+            grantedSafFolderCount = 0
         )
     }
 
@@ -121,49 +117,45 @@ class UniversalStorageBrowser(
         sortOrder: ArchiveSortOrder
     ): FileTabListing {
         val allowedExts = ImportableFileKind.allowedFileTabExtensions(importContext)
+        val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
 
         if (targetDirectory == null) {
             val rootDirs = mutableListOf<ImportableDirectoryNode>()
             val rootFiles = mutableListOf<ImportableFileItem>()
-            val seenIds = HashSet<String>()
+            val seenDirKeys = HashSet<String>()
+            val seenFileKeys = HashSet<String>()
             val relevanceCache = HashMap<String, Boolean>()
 
-            val fsRoots = resolveFileRoots(customRootsProvider != null || allFilesAccessChecker())
-            if (fsRoots.size == 1 && customRootsProvider == null) {
-                // Single Internal Storage root: expose relevant immediate directories/files inside it directly
-                val primary = fsRoots.first()
+            val storageRoots = resolveStorageRoots(allFilesGranted)
+            if (storageRoots.size == 1 && customRootsProvider == null) {
+                // Single Internal Storage root: expose relevant immediate directories/files directly
+                val primary = storageRoots.first()
                 listLocalDirChildren(
-                    dir = primary,
-                    parentDisplay = displayRootLabel(primary),
+                    dir = primary.file,
+                    parentDisplay = primary.label,
                     allowedExts = allowedExts,
                     relevanceCache = relevanceCache,
                     outDirs = rootDirs,
                     outFiles = rootFiles,
-                    seenDirKeys = seenIds
+                    seenDirKeys = seenDirKeys,
+                    seenFileKeys = seenFileKeys
                 )
             } else {
-                for (root in fsRoots) {
-                    val canonical = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
-                    if (seenIds.add("fs:$canonical") && hasRelevantLocalDescendant(root, allowedExts, 0, HashSet(), relevanceCache)) {
+                for (volumeRoot in storageRoots) {
+                    val canonical = safeCanonicalPath(volumeRoot.file)
+                    val dirKey = "fs:$canonical"
+                    if (seenDirKeys.add(dirKey) &&
+                        hasRelevantLocalDescendant(volumeRoot.file, allowedExts, 0, HashSet(), relevanceCache)
+                    ) {
                         rootDirs.add(
                             ImportableDirectoryNode(
-                                id = "fs:$canonical",
-                                name = displayRootLabel(root),
-                                displayPath = displayRootLabel(root),
-                                dirPath = root.absolutePath
+                                id = dirKey,
+                                name = volumeRoot.label,
+                                displayPath = volumeRoot.label,
+                                dirPath = volumeRoot.file.absolutePath
                             )
                         )
                     }
-                }
-            }
-
-            // Include persisted SAF roots when they contain relevant content at any depth (or show newly granted root)
-            val safRelevanceCache = HashMap<String, Boolean>()
-            for (safRoot in persistedSafRootNodes()) {
-                val treeUri = Uri.parse(safRoot.treeUriString!!)
-                val docId = safRoot.documentId!!
-                if (seenIds.add(safRoot.id) && hasRelevantSafDescendant(treeUri, docId, allowedExts, 0, HashSet(), safRelevanceCache)) {
-                    rootDirs.add(safRoot)
                 }
             }
 
@@ -177,11 +169,12 @@ class UniversalStorageBrowser(
 
         val childDirs = mutableListOf<ImportableDirectoryNode>()
         val childFiles = mutableListOf<ImportableFileItem>()
-        val seenIds = HashSet<String>()
+        val seenDirKeys = HashSet<String>()
+        val seenFileKeys = HashSet<String>()
 
         if (targetDirectory.dirPath != null) {
             val dir = File(targetDirectory.dirPath)
-            if (dir.exists() && dir.isDirectory) {
+            if (isAccessibleDirectory(dir)) {
                 listLocalDirChildren(
                     dir = dir,
                     parentDisplay = targetDirectory.displayPath,
@@ -189,21 +182,10 @@ class UniversalStorageBrowser(
                     relevanceCache = HashMap(),
                     outDirs = childDirs,
                     outFiles = childFiles,
-                    seenDirKeys = seenIds
+                    seenDirKeys = seenDirKeys,
+                    seenFileKeys = seenFileKeys
                 )
             }
-        } else if (targetDirectory.treeUriString != null && targetDirectory.documentId != null) {
-            val treeUri = Uri.parse(targetDirectory.treeUriString)
-            listSafDirChildren(
-                treeUri = treeUri,
-                parentDocId = targetDirectory.documentId,
-                parentDisplay = targetDirectory.displayPath,
-                allowedExts = allowedExts,
-                safRelevanceCache = HashMap(),
-                outDirs = childDirs,
-                outFiles = childFiles,
-                seenDirKeys = seenIds
-            )
         }
 
         return FileTabListing(
@@ -214,63 +196,134 @@ class UniversalStorageBrowser(
         )
     }
 
-    private fun resolveFileRoots(allFilesGranted: Boolean): List<File> {
-        val raw = if (customRootsProvider != null) {
-            customRootsProvider.invoke()
+    private data class StorageRootEntry(
+        val file: File,
+        val label: String,
+        val isPrimary: Boolean
+    )
+
+    private fun resolveStorageRoots(allFilesGranted: Boolean): List<StorageRootEntry> {
+        val candidates = mutableListOf<StorageRootEntry>()
+        val customProvider = customRootsProvider
+        if (customProvider != null) {
+            val customRaw = runCatching { customProvider.invoke() }.getOrElse { emptyList() }
+            for (dir in customRaw) {
+                if (!isAccessibleDirectory(dir)) continue
+                candidates.add(
+                    StorageRootEntry(
+                        file = dir,
+                        label = displayRootLabel(dir, customLabel = null),
+                        isPrimary = candidates.isEmpty()
+                    )
+                )
+            }
         } else {
-            buildList {
-                if (allFilesGranted) {
-                    runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let { add(it) }
-                    // Also discover any secondary mounted volumes (e.g., SD card) if readable
-                    runCatching { context.getExternalFilesDirs(null) }.getOrNull()?.forEach { appExtDir ->
-                        val abs = appExtDir?.absolutePath ?: return@forEach
-                        val androidMarker = "${File.separator}Android${File.separator}data${File.separator}"
-                        val idx = abs.indexOf(androidMarker)
-                        if (idx > 0) {
-                            add(File(abs.substring(0, idx)))
-                        }
+        val primaryStorageDir = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val primaryCanon = primaryStorageDir?.let { safeCanonicalPath(it) }
+
+        if (allFilesGranted) {
+            // 1. Primary Shared Storage root directory first
+            if (primaryStorageDir != null && isAccessibleDirectory(primaryStorageDir)) {
+                candidates.add(
+                    StorageRootEntry(
+                        file = primaryStorageDir,
+                        label = "Internal Storage",
+                        isPrimary = true
+                    )
+                )
+            }
+
+            // 2. Discover all mounted shared storage volumes (primary, SD cards, USB OTG, etc.) via StorageManager
+            val storageManager = runCatching { context.getSystemService(StorageManager::class.java) }.getOrNull()
+            runCatching { storageManager?.storageVolumes }.getOrNull()?.forEach { volume ->
+                val state = runCatching { volume.state }.getOrNull()
+                if (state != Environment.MEDIA_MOUNTED && state != Environment.MEDIA_MOUNTED_READ_ONLY) {
+                    return@forEach
+                }
+                val dir = runCatching { volume.directory }.getOrNull() ?: return@forEach
+                if (!isAccessibleDirectory(dir)) return@forEach
+                val isPrim = volume.isPrimary || (primaryCanon != null && safeCanonicalPath(dir) == primaryCanon)
+                val desc = runCatching { volume.getDescription(context) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                candidates.add(
+                    StorageRootEntry(
+                        file = dir,
+                        label = if (isPrim) "Internal Storage" else (desc ?: displayRootLabel(dir, customLabel = null)),
+                        isPrimary = isPrim
+                    )
+                )
+            }
+
+            // 3. Fallback volume discovery via app-specific external volume prefixes
+            runCatching { context.getExternalFilesDirs(null) }.getOrNull()?.forEach { appExtDir ->
+                val abs = appExtDir?.absolutePath ?: return@forEach
+                val androidMarker = "${File.separator}Android${File.separator}data${File.separator}"
+                val idx = abs.indexOf(androidMarker)
+                if (idx > 0) {
+                    val volRoot = File(abs.substring(0, idx))
+                    if (isAccessibleDirectory(volRoot)) {
+                        val isPrim = primaryCanon != null && safeCanonicalPath(volRoot) == primaryCanon
+                        candidates.add(
+                            StorageRootEntry(
+                                file = volRoot,
+                                label = displayRootLabel(volRoot, customLabel = null),
+                                isPrimary = isPrim
+                            )
+                        )
                     }
-                } else {
-                    runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }
-                        .getOrNull()?.let { add(it) }
-                    runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }
-                        .getOrNull()?.let { add(it) }
-                    context.getExternalFilesDir(null)?.let { add(it) }
+                }
+            }
+        } else {
+            // Graceful scoped fallback when All Files Access is denied/revoked
+            listOfNotNull(
+                runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull(),
+                runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }.getOrNull(),
+                runCatching { context.getExternalFilesDir(null) }.getOrNull()
+            ).forEach { dir ->
+                if (isAccessibleDirectory(dir)) {
+                    candidates.add(
+                        StorageRootEntry(
+                            file = dir,
+                            label = displayRootLabel(dir, customLabel = null),
+                            isPrimary = false
+                        )
+                    )
                 }
             }
         }
+        }
 
-        val distinctByCanonical = LinkedHashMap<String, File>()
-        for (dir in raw) {
-            if (!dir.exists() || !dir.isDirectory) continue
-            if (dir.listFiles() == null) continue
-            val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
-            if (!distinctByCanonical.containsKey(canonical)) {
-                distinctByCanonical[canonical] = dir
+        // Deduplicate by canonical path, preferring primary label if matched
+        val distinctByCanonical = LinkedHashMap<String, StorageRootEntry>()
+        for (entry in candidates) {
+            val canonical = safeCanonicalPath(entry.file)
+            val existing = distinctByCanonical[canonical]
+            if (existing == null || (entry.isPrimary && !existing.isPrimary)) {
+                distinctByCanonical[canonical] = entry
             }
         }
 
-        if (customRootsProvider != null) {
-            return distinctByCanonical.values.toList()
-        }
-
-        // Prune redundant sub-roots if parent root (e.g., /storage/emulated/0) is already included and readable
-        val roots = distinctByCanonical.entries.toList()
-        val kept = mutableListOf<File>()
-        for ((canon, file) in roots) {
-            val hasReadableAncestor = roots.any { (otherCanon, _) ->
+        // Prune redundant sub-roots if parent root (e.g., /storage/emulated/0) is already included
+        val allRoots = distinctByCanonical.entries.toList()
+        val kept = mutableListOf<StorageRootEntry>()
+        for ((canon, entry) in allRoots) {
+            val hasReadableAncestor = allRoots.any { (otherCanon, _) ->
                 otherCanon != canon && canon.startsWith(otherCanon.trimEnd(File.separatorChar) + File.separator)
             }
             if (!hasReadableAncestor) {
-                kept.add(file)
+                kept.add(entry)
             }
         }
-        return kept
+
+        return kept.sortedWith(
+            compareByDescending<StorageRootEntry> { it.isPrimary }
+                .thenBy { it.label.lowercase(Locale.ROOT) }
+        )
     }
 
-    private fun displayRootLabel(dir: File): String {
+    private fun displayRootLabel(dir: File, customLabel: String?): String {
+        if (!customLabel.isNullOrBlank()) return customLabel
         val extRootCanon = runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()
-        val dirCanon = runCatching { dir.canonicalPath }.getOrNull()
+        val dirCanon = safeCanonicalPath(dir)
         return if (extRootCanon != null && dirCanon == extRootCanon) {
             "Internal Storage"
         } else {
@@ -285,47 +338,52 @@ class UniversalStorageBrowser(
         relevanceCache: HashMap<String, Boolean>,
         outDirs: MutableList<ImportableDirectoryNode>,
         outFiles: MutableList<ImportableFileItem>,
-        seenDirKeys: HashSet<String>
+        seenDirKeys: HashSet<String>,
+        seenFileKeys: HashSet<String>
     ) {
-        val children = dir.listFiles() ?: return
+        val children = safeListFiles(dir) ?: return
         for (child in children) {
-            val name = child.name
-            if (name.startsWith(".")) continue
-            if (child.isDirectory) {
-                if (isRestrictedOrHiddenDir(child, depth = if (parentDisplay == "Internal Storage") 0 else 1)) {
-                    continue
-                }
-                val canonical = runCatching { child.canonicalPath }.getOrElse { child.absolutePath }
-                val key = "fs:$canonical"
-                if (seenDirKeys.contains(key)) continue
-                if (hasRelevantLocalDescendant(child, allowedExts, 0, HashSet(), relevanceCache)) {
-                    seenDirKeys.add(key)
-                    val displayPath = if (parentDisplay.isBlank()) name else "$parentDisplay/$name"
-                    outDirs.add(
-                        ImportableDirectoryNode(
-                            id = key,
-                            name = name,
-                            displayPath = displayPath,
-                            dirPath = child.absolutePath
+            runCatching {
+                val name = child.name
+                if (name.startsWith(".")) return@runCatching
+                if (child.isDirectory) {
+                    if (isSymbolicLinkSafe(child)) return@runCatching
+                    if (isRestrictedOrHiddenDir(child)) return@runCatching
+                    val canonical = safeCanonicalPath(child)
+                    val key = "fs:$canonical"
+                    if (!seenDirKeys.add(key)) return@runCatching
+                    if (hasRelevantLocalDescendant(child, allowedExts, 0, HashSet(), relevanceCache)) {
+                        val displayPath = if (parentDisplay.isBlank()) name else "$parentDisplay/$name"
+                        outDirs.add(
+                            ImportableDirectoryNode(
+                                id = key,
+                                name = name,
+                                displayPath = displayPath,
+                                dirPath = child.absolutePath
+                            )
+                        )
+                    } else {
+                        seenDirKeys.remove(key)
+                    }
+                } else if (child.isFile && child.canRead()) {
+                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext !in allowedExts) return@runCatching
+                    val kind = ImportableFileKind.fromFileName(name) ?: return@runCatching
+                    val canonical = safeCanonicalPath(child)
+                    val fileKey = "file:$canonical"
+                    if (!seenFileKeys.add(fileKey)) return@runCatching
+                    outFiles.add(
+                        ImportableFileItem(
+                            id = fileKey,
+                            displayName = name,
+                            kind = kind,
+                            sizeBytes = child.length().coerceAtLeast(0L),
+                            modifiedAtMillis = child.lastModified().coerceAtLeast(0L),
+                            parentDisplayPath = parentDisplay,
+                            filePath = child.absolutePath
                         )
                     )
                 }
-            } else if (child.isFile) {
-                val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext !in allowedExts) continue
-                val kind = ImportableFileKind.fromFileName(name) ?: continue
-                val canonical = runCatching { child.canonicalPath }.getOrElse { child.absolutePath }
-                outFiles.add(
-                    ImportableFileItem(
-                        id = "file:$canonical",
-                        displayName = name,
-                        kind = kind,
-                        sizeBytes = child.length().coerceAtLeast(0L),
-                        modifiedAtMillis = child.lastModified().coerceAtLeast(0L),
-                        parentDisplayPath = parentDisplay,
-                        filePath = child.absolutePath
-                    )
-                )
             }
         }
     }
@@ -338,31 +396,35 @@ class UniversalStorageBrowser(
         cache: HashMap<String, Boolean>
     ): Boolean {
         if (depth > MAX_SCAN_DEPTH) return false
-        val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+        val canonical = safeCanonicalPath(dir)
         cache[canonical]?.let { return it }
         if (!visited.add(canonical)) return false
 
-        val children = dir.listFiles() ?: return false.also { cache[canonical] = false }
+        val children = safeListFiles(dir) ?: return false.also { cache[canonical] = false }
         for (child in children) {
-            val name = child.name
-            if (name.startsWith(".")) continue
-            if (child.isFile) {
-                val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext in allowedExts) {
-                    cache[canonical] = true
-                    return true
-                }
+            val foundFile = runCatching {
+                val name = child.name
+                if (name.startsWith(".")) return@runCatching false
+                child.isFile && child.canRead() &&
+                    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in allowedExts
+            }.getOrDefault(false)
+            if (foundFile) {
+                cache[canonical] = true
+                return true
             }
         }
         for (child in children) {
-            val name = child.name
-            if (name.startsWith(".")) continue
-            if (child.isDirectory) {
-                if (isRestrictedOrHiddenDir(child, depth)) continue
-                if (hasRelevantLocalDescendant(child, allowedExts, depth + 1, visited, cache)) {
-                    cache[canonical] = true
-                    return true
+            val foundSub = runCatching {
+                val name = child.name
+                if (name.startsWith(".")) return@runCatching false
+                if (!child.isDirectory || isSymbolicLinkSafe(child) || isRestrictedOrHiddenDir(child)) {
+                    return@runCatching false
                 }
+                hasRelevantLocalDescendant(child, allowedExts, depth + 1, visited, cache)
+            }.getOrDefault(false)
+            if (foundSub) {
+                cache[canonical] = true
+                return true
             }
         }
         cache[canonical] = false
@@ -379,242 +441,80 @@ class UniversalStorageBrowser(
         out: LinkedHashMap<String, ImportableFileItem>
     ) {
         if (depth > MAX_SCAN_DEPTH) return
-        val canonicalDir = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+        if (depth > 0 && isSymbolicLinkSafe(dir)) return
+        val canonicalDir = safeCanonicalPath(dir)
         if (!visitedCanonicalDirs.add(canonicalDir)) return
-        val children = dir.listFiles() ?: return
+        val children = safeListFiles(dir) ?: return
 
         for (child in children) {
-            val name = child.name
-            if (name.startsWith(".")) continue
-            if (child.isDirectory) {
-                if (isRestrictedOrHiddenDir(child, depth)) continue
-                val nextPrefix = if (displayPrefix.isBlank()) name else "$displayPrefix/$name"
-                collectFilesRecursive(
-                    dir = child,
-                    displayPrefix = nextPrefix,
-                    allowedExts = allowedExts,
-                    depth = depth + 1,
-                    visitedCanonicalDirs = visitedCanonicalDirs,
-                    seenCanonicalFiles = seenCanonicalFiles,
-                    out = out
-                )
-            } else if (child.isFile) {
-                val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext !in allowedExts) continue
-                val kind = ImportableFileKind.fromFileName(name) ?: continue
-                val canonicalFile = runCatching { child.canonicalPath }.getOrElse { child.absolutePath }
-                if (!seenCanonicalFiles.add(canonicalFile)) continue
-                val key = "file:$canonicalFile"
-                out[key] = ImportableFileItem(
-                    id = key,
-                    displayName = name,
-                    kind = kind,
-                    sizeBytes = child.length().coerceAtLeast(0L),
-                    modifiedAtMillis = child.lastModified().coerceAtLeast(0L),
-                    parentDisplayPath = displayPrefix.ifBlank { "Storage" },
-                    filePath = child.absolutePath
-                )
+            runCatching {
+                val name = child.name
+                if (name.startsWith(".")) return@runCatching
+                if (child.isDirectory) {
+                    if (isSymbolicLinkSafe(child)) return@runCatching
+                    if (isRestrictedOrHiddenDir(child)) return@runCatching
+                    val nextPrefix = if (displayPrefix.isBlank()) name else "$displayPrefix/$name"
+                    collectFilesRecursive(
+                        dir = child,
+                        displayPrefix = nextPrefix,
+                        allowedExts = allowedExts,
+                        depth = depth + 1,
+                        visitedCanonicalDirs = visitedCanonicalDirs,
+                        seenCanonicalFiles = seenCanonicalFiles,
+                        out = out
+                    )
+                } else if (child.isFile && child.canRead()) {
+                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext !in allowedExts) return@runCatching
+                    val kind = ImportableFileKind.fromFileName(name) ?: return@runCatching
+                    val canonicalFile = safeCanonicalPath(child)
+                    if (!seenCanonicalFiles.add(canonicalFile)) return@runCatching
+                    val key = "file:$canonicalFile"
+                    out[key] = ImportableFileItem(
+                        id = key,
+                        displayName = name,
+                        kind = kind,
+                        sizeBytes = child.length().coerceAtLeast(0L),
+                        modifiedAtMillis = child.lastModified().coerceAtLeast(0L),
+                        parentDisplayPath = displayPrefix.ifBlank { "Storage" },
+                        filePath = child.absolutePath
+                    )
+                }
             }
         }
     }
 
-    private fun isRestrictedOrHiddenDir(dir: File, depth: Int): Boolean {
+    private fun isAccessibleDirectory(dir: File): Boolean {
+        return runCatching {
+            dir.exists() && dir.isDirectory && dir.canRead() && dir.listFiles() != null
+        }.getOrDefault(false)
+    }
+
+    private fun safeListFiles(dir: File): Array<File>? {
+        return runCatching { dir.listFiles() }.getOrNull()
+    }
+
+    private fun safeCanonicalPath(file: File): String {
+        return runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+    }
+
+    private fun isSymbolicLinkSafe(file: File): Boolean {
+        return runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+    }
+
+    private fun isRestrictedOrHiddenDir(dir: File): Boolean {
         val lowerName = dir.name.lowercase(Locale.ROOT)
         if (lowerName in SKIP_SYSTEM_DIRS) return true
-        // Skip Android/data and Android/obb which are protected on modern Android, while keeping Android/media if any
+        // Skip Android/data and Android/obb system sandboxes, while allowing Android/media and all user directories
         val parentLower = dir.parentFile?.name?.lowercase(Locale.ROOT)
-        if (parentLower == "android" && (lowerName == "data" || lowerName == "obb")) return true
-        if (depth == 0 && lowerName == "android") {
-            val mediaChild = File(dir, "media")
-            if (!mediaChild.exists()) return true
-        }
-        return false
-    }
-
-    private fun persistedSafRootNodes(): List<ImportableDirectoryNode> {
-        val perms = runCatching { context.contentResolver.persistedUriPermissions }.getOrElse { emptyList() }
-        val result = mutableListOf<ImportableDirectoryNode>()
-        val seenUris = HashSet<String>()
-        for (perm in perms) {
-            if (!perm.isReadPermission) continue
-            val uri = perm.uri
-            val uriStr = uri.toString()
-            if (!seenUris.add(uriStr)) continue
-            val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: continue
-            val label = docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Granted Folder" }
-            result.add(
-                ImportableDirectoryNode(
-                    id = "saf:$uriStr",
-                    name = label,
-                    displayPath = label,
-                    treeUriString = uriStr,
-                    documentId = docId,
-                    isSafRoot = true
-                )
-            )
-        }
-        return result
-    }
-
-    private fun querySafChildren(treeUri: Uri, parentDocId: String): List<SafChildRow> {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED
-        )
-        val rows = mutableListOf<SafChildRow>()
-        runCatching {
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                while (cursor.moveToNext()) {
-                    val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
-                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                    val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
-                    if (!docId.isNullOrBlank() && !name.isNullOrBlank()) {
-                        rows.add(
-                            SafChildRow(
-                                documentId = docId,
-                                displayName = name,
-                                isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
-                                sizeBytes = size.coerceAtLeast(0L),
-                                modifiedAtMillis = modified.coerceAtLeast(0L),
-                                documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                            )
-                        )
-                    }
-                }
-            }
-        }
-        return rows
-    }
-
-    private fun collectSafFilesRecursive(
-        treeUri: Uri,
-        documentId: String,
-        displayPrefix: String,
-        allowedExts: Set<String>,
-        depth: Int,
-        visitedDocIds: MutableSet<String>,
-        out: LinkedHashMap<String, ImportableFileItem>
-    ) {
-        if (depth > MAX_SCAN_DEPTH || !visitedDocIds.add(documentId)) return
-        for (row in querySafChildren(treeUri, documentId)) {
-            if (row.displayName.startsWith(".")) continue
-            if (row.isDirectory) {
-                collectSafFilesRecursive(
-                    treeUri = treeUri,
-                    documentId = row.documentId,
-                    displayPrefix = "$displayPrefix/${row.displayName}",
-                    allowedExts = allowedExts,
-                    depth = depth + 1,
-                    visitedDocIds = visitedDocIds,
-                    out = out
-                )
-            } else {
-                val ext = row.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext !in allowedExts) continue
-                val kind = ImportableFileKind.fromFileName(row.displayName) ?: continue
-                val key = "saf_file:${row.documentUri}"
-                out[key] = ImportableFileItem(
-                    id = key,
-                    displayName = row.displayName,
-                    kind = kind,
-                    sizeBytes = row.sizeBytes,
-                    modifiedAtMillis = row.modifiedAtMillis,
-                    parentDisplayPath = displayPrefix,
-                    contentUriString = row.documentUri.toString()
-                )
-            }
-        }
-    }
-
-    private fun listSafDirChildren(
-        treeUri: Uri,
-        parentDocId: String,
-        parentDisplay: String,
-        allowedExts: Set<String>,
-        safRelevanceCache: HashMap<String, Boolean>,
-        outDirs: MutableList<ImportableDirectoryNode>,
-        outFiles: MutableList<ImportableFileItem>,
-        seenDirKeys: HashSet<String>
-    ) {
-        for (row in querySafChildren(treeUri, parentDocId)) {
-            if (row.displayName.startsWith(".")) continue
-            if (row.isDirectory) {
-                val key = "saf:${treeUri}:${row.documentId}"
-                if (seenDirKeys.contains(key)) continue
-                if (hasRelevantSafDescendant(treeUri, row.documentId, allowedExts, 0, HashSet(), safRelevanceCache)) {
-                    seenDirKeys.add(key)
-                    outDirs.add(
-                        ImportableDirectoryNode(
-                            id = key,
-                            name = row.displayName,
-                            displayPath = "$parentDisplay/${row.displayName}",
-                            treeUriString = treeUri.toString(),
-                            documentId = row.documentId
-                        )
-                    )
-                }
-            } else {
-                val ext = row.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext !in allowedExts) continue
-                val kind = ImportableFileKind.fromFileName(row.displayName) ?: continue
-                outFiles.add(
-                    ImportableFileItem(
-                        id = "saf_file:${row.documentUri}",
-                        displayName = row.displayName,
-                        kind = kind,
-                        sizeBytes = row.sizeBytes,
-                        modifiedAtMillis = row.modifiedAtMillis,
-                        parentDisplayPath = parentDisplay,
-                        contentUriString = row.documentUri.toString()
-                    )
-                )
-            }
-        }
-    }
-
-    private fun hasRelevantSafDescendant(
-        treeUri: Uri,
-        docId: String,
-        allowedExts: Set<String>,
-        depth: Int,
-        visited: MutableSet<String>,
-        cache: HashMap<String, Boolean>
-    ): Boolean {
-        if (depth > MAX_SCAN_DEPTH) return false
-        cache[docId]?.let { return it }
-        if (!visited.add(docId)) return false
-
-        val rows = querySafChildren(treeUri, docId)
-        if (rows.any { !it.isDirectory && !it.displayName.startsWith(".") && it.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT) in allowedExts }) {
-            cache[docId] = true
-            return true
-        }
-        for (row in rows) {
-            if (row.isDirectory && !row.displayName.startsWith(".")) {
-                if (hasRelevantSafDescendant(treeUri, row.documentId, allowedExts, depth + 1, visited, cache)) {
-                    cache[docId] = true
-                    return true
-                }
-            }
-        }
-        cache[docId] = false
+        if (parentLower == "android" && lowerName in PROTECTED_ANDROID_SUBDIRS) return true
         return false
     }
 
     private fun queryMediaStoreItems(
         allowedExts: Set<String>,
         seenCanonicalPaths: MutableSet<String>,
+        existingItems: Collection<ImportableFileItem>,
         out: LinkedHashMap<String, ImportableFileItem>
     ) {
         if (allowedExts.isEmpty()) return
@@ -633,7 +533,11 @@ class UniversalStorageBrowser(
             @Suppress("DEPRECATION")
             MediaStore.MediaColumns.DATA
         )
-        val seenMediaFingerprints = HashSet<String>()
+        val seenMediaFingerprints = HashSet<String>().apply {
+            for (item in existingItems) {
+                add("${item.displayName.lowercase(Locale.ROOT)}:${item.sizeBytes}:${item.modifiedAtMillis / 1000L}")
+            }
+        }
         for (baseUri in uris) {
             runCatching {
                 context.contentResolver.query(baseUri, projection, null, null, null)?.use { cursor ->
@@ -656,16 +560,20 @@ class UniversalStorageBrowser(
                         val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                         if (!dataPath.isNullOrBlank()) {
                             val file = File(dataPath)
-                            if (file.exists() && file.canRead()) {
-                                val canon = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                            if (runCatching { file.exists() && file.canRead() }.getOrDefault(false)) {
+                                val canon = safeCanonicalPath(file)
                                 if (!seenCanonicalPaths.add(canon)) continue
+                                val size = file.length().coerceAtLeast(0L)
+                                val mod = file.lastModified().coerceAtLeast(0L)
+                                val fingerprint = "${name.lowercase(Locale.ROOT)}:$size:${mod / 1000L}"
+                                seenMediaFingerprints.add(fingerprint)
                                 val relPath = if (relIdx >= 0) cursor.getString(relIdx)?.trimEnd('/') else null
                                 out["file:$canon"] = ImportableFileItem(
                                     id = "file:$canon",
                                     displayName = name,
                                     kind = kind,
-                                    sizeBytes = file.length().coerceAtLeast(0L),
-                                    modifiedAtMillis = file.lastModified().coerceAtLeast(0L),
+                                    sizeBytes = size,
+                                    modifiedAtMillis = mod,
                                     parentDisplayPath = relPath?.ifBlank { null } ?: file.parentFile?.name ?: "Downloads",
                                     filePath = file.absolutePath
                                 )
@@ -674,18 +582,18 @@ class UniversalStorageBrowser(
                         }
 
                         val contentUri = ContentUris.withAppendedId(baseUri, rowId)
-                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                        val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                        val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx).coerceAtLeast(0L) else 0L
                         val relPath = if (relIdx >= 0) cursor.getString(relIdx)?.trimEnd('/') else null
-                        val fingerprint = "$name:${size}:${modSec * 1000L}"
+                        val fingerprint = "${name.lowercase(Locale.ROOT)}:$size:$modSec"
                         val key = "ms:$contentUri"
                         if (seenMediaFingerprints.add(fingerprint) && !out.containsKey(key)) {
                             out[key] = ImportableFileItem(
                                 id = key,
                                 displayName = name,
                                 kind = kind,
-                                sizeBytes = size.coerceAtLeast(0L),
-                                modifiedAtMillis = (modSec * 1000L).coerceAtLeast(0L),
+                                sizeBytes = size,
+                                modifiedAtMillis = modSec * 1000L,
                                 parentDisplayPath = relPath?.ifBlank { null } ?: "Downloads",
                                 contentUriString = contentUri.toString()
                             )
@@ -705,13 +613,4 @@ class UniversalStorageBrowser(
         }
         return items.sortedWith(comparator)
     }
-
-    private data class SafChildRow(
-        val documentId: String,
-        val displayName: String,
-        val isDirectory: Boolean,
-        val sizeBytes: Long,
-        val modifiedAtMillis: Long,
-        val documentUri: Uri
-    )
 }

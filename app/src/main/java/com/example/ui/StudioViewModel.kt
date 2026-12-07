@@ -4237,16 +4237,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
-    fun onSafTreeGranted(treeUri: Uri) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                treeUri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        }
-        refreshUniversalImportBrowser()
-    }
-
     fun refreshUniversalImportBrowser() {
         universalScanJob?.cancel()
         val snapshotState = _universalImportState.value
