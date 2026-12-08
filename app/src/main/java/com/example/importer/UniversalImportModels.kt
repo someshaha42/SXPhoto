@@ -9,8 +9,7 @@ enum class UniversalImportContext {
 
 enum class UniversalImportTab(val label: String) {
     ZIP("ZIP"),
-    TEXT("Text"),
-    FILE("File")
+    TEXT("Text")
 }
 
 enum class ArchiveSortOrder(val label: String) {
@@ -42,11 +41,6 @@ enum class ImportableFileKind(
                 else -> null
             }
         }
-
-        fun allowedFileTabExtensions(context: UniversalImportContext): Set<String> = when (context) {
-            UniversalImportContext.ALL -> ALL_ARCHIVE_EXTENSIONS + STRICT_FONT_EXTENSIONS
-            UniversalImportContext.FONTS_ONLY -> ALL_ARCHIVE_EXTENSIONS + STRICT_FONT_EXTENSIONS
-        }
     }
 }
 
@@ -61,23 +55,6 @@ data class ImportableFileItem(
     val contentUriString: String? = null
 )
 
-data class ImportableDirectoryNode(
-    val id: String,
-    val name: String,
-    val displayPath: String,
-    val dirPath: String? = null,
-    val treeUriString: String? = null,
-    val documentId: String? = null,
-    val isSafRoot: Boolean = false
-)
-
-data class FileTabListing(
-    val currentDirectory: ImportableDirectoryNode? = null,
-    val breadcrumbs: List<ImportableDirectoryNode> = emptyList(),
-    val directories: List<ImportableDirectoryNode> = emptyList(),
-    val files: List<ImportableFileItem> = emptyList()
-)
-
 data class UniversalImportUiState(
     val isVisible: Boolean = false,
     val context: UniversalImportContext = UniversalImportContext.ALL,
@@ -90,7 +67,6 @@ data class UniversalImportUiState(
     val archiveItems: List<ImportableFileItem> = emptyList(),
     val fontItems: List<ImportableFileItem> = emptyList(),
     val selectedItemIds: Set<String> = emptySet(),
-    val fileListing: FileTabListing = FileTabListing(),
     val grantedSafFolderCount: Int = 0,
     val statusMessage: String? = null,
     val isErrorStatus: Boolean = false

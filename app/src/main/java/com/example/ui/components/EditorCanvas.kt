@@ -136,7 +136,6 @@ fun EditorCanvasViewport(
     fontRenderEngine: FontRenderEngine,
     isZoomMode: Boolean,
     isCropMode: Boolean = false,
-    isStretchMode: Boolean = false,
     isEditingFillMedia: Boolean = false,
     isPreviewMirror: Boolean = false,
     isCreatorViewActive: Boolean = false,
@@ -156,15 +155,12 @@ fun EditorCanvasViewport(
     onEmptyCanvasTap: () -> Unit = { onSelectLayer(null) },
     onDeleteLayer: (String) -> Unit = {},
     onDuplicateLayer: (String) -> Unit = {},
-    onFlipHorizontalLayer: (String) -> Unit = {},
     onTransformLayer: (
         layerId: String,
         dxNorm: Float,
         dyNorm: Float,
         scale: Float,
-        rotation: Float,
-        stretchX: Float,
-        stretchY: Float
+        rotation: Float
     ) -> Unit,
     onPinchZoomAnchored: (
         layerId: String,
@@ -174,21 +170,8 @@ fun EditorCanvasViewport(
         panDxNorm: Float,
         panDyNorm: Float
     ) -> Unit = { id, sc, _, _, dx, dy ->
-        onTransformLayer(id, dx, dy, sc, 0f, 1f, 1f)
+        onTransformLayer(id, dx, dy, sc, 0f)
     },
-    onAnchoredStretch: (
-        layerId: String,
-        signX: Float,
-        signY: Float,
-        screenLocalDeltaX: Float,
-        screenLocalDeltaY: Float,
-        boxWpx: Float,
-        boxHpx: Float,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        anchorOffsetLocalX: Float,
-        anchorOffsetLocalY: Float
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onTextWidthReflow: (
         layerId: String,
         signX: Float,
@@ -197,7 +180,6 @@ fun EditorCanvasViewport(
         canvasWpx: Float,
         canvasHpx: Float
     ) -> Unit = { _, _, _, _, _, _ -> },
-    onTextLetterSpacingDrag: (layerId: String, deltaEm: Float) -> Unit = { _, _ -> },
     onTransformFillMedia: (
         dxRatio: Float,
         dyRatio: Float,
@@ -487,9 +469,7 @@ fun EditorCanvasViewport(
                                         (dxScreen / safeCanvasZ) / safeW,
                                         (dyScreen / safeCanvasZ) / safeH,
                                         1f,
-                                        0f,
-                                        1f,
-                                        1f
+                                        0f
                                     )
                                 }
 
@@ -808,7 +788,6 @@ fun EditorCanvasViewport(
                                 fontRenderEngine = fontRenderEngine,
                                 isZoomMode = isZoomMode,
                                 isCropMode = isCropMode,
-                                isStretchMode = isStretchMode,
                                 isEditingFillMedia = isEditingFillMedia,
                                 isPreviewMirror = isPreviewMirror,
                                 isCreatorViewActive = isCreatorViewActive,
@@ -820,11 +799,8 @@ fun EditorCanvasViewport(
                                 onLayerDoubleTapped = onLayerDoubleTapped,
                                 onDeleteLayer = onDeleteLayer,
                                 onDuplicateLayer = onDuplicateLayer,
-                                onFlipHorizontalLayer = onFlipHorizontalLayer,
                                 onTransformLayer = onTransformLayer,
-                                onAnchoredStretch = onAnchoredStretch,
                                 onTextWidthReflow = onTextWidthReflow,
-                                onTextLetterSpacingDrag = onTextLetterSpacingDrag,
                                 onTransformFillMedia = onTransformFillMedia,
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
@@ -876,7 +852,6 @@ fun EditorCanvasViewport(
                                 fontRenderEngine = fontRenderEngine,
                                 isZoomMode = true,
                                 isCropMode = false,
-                                isStretchMode = false,
                                 isEditingFillMedia = false,
                                 isPreviewMirror = true,
                                 isCreatorViewActive = false,
@@ -887,11 +862,8 @@ fun EditorCanvasViewport(
                                 onLayerDoubleTapped = {},
                                 onDeleteLayer = {},
                                 onDuplicateLayer = {},
-                                onFlipHorizontalLayer = {},
-                                onTransformLayer = { _, _, _, _, _, _, _ -> },
-                                onAnchoredStretch = { _, _, _, _, _, _, _, _, _, _, _ -> },
+                                onTransformLayer = { _, _, _, _, _ -> },
                                 onTextWidthReflow = { _, _, _, _, _, _ -> },
-                                onTextLetterSpacingDrag = { _, _ -> },
                                 onTransformFillMedia = { _, _, _, _, _, _ -> },
                                 onBeginTransformTransaction = {},
                                 onEndTransformTransaction = {},
@@ -997,8 +969,6 @@ private fun RenderLiveDrawOverlay(
     val offsetY = layer?.offsetYNorm ?: 0f
     val rotDeg = layer?.rotationDeg ?: 0f
     val effScale = layer?.scale ?: defaultFullScale
-    val stretchX = layer?.stretchX ?: 1f
-    val stretchY = layer?.stretchY ?: 1f
     val effAlpha = layer?.opacity ?: 1f
     val flipH = layer?.flipHorizontal ?: false
     val flipV = layer?.flipVertical ?: false
@@ -1011,8 +981,8 @@ private fun RenderLiveDrawOverlay(
                 translationX = offsetX * canvasWpx
                 translationY = offsetY * canvasHpx
                 rotationZ = rotDeg
-                scaleX = effScale * stretchX
-                scaleY = effScale * stretchY
+                scaleX = effScale
+                scaleY = effScale
                 alpha = effAlpha
             },
         contentAlignment = Alignment.Center
@@ -1084,7 +1054,6 @@ private fun RenderCanvasLayerNode(
     fontRenderEngine: FontRenderEngine,
     isZoomMode: Boolean,
     isCropMode: Boolean,
-    isStretchMode: Boolean = false,
     isEditingFillMedia: Boolean,
     isPreviewMirror: Boolean,
     isCreatorViewActive: Boolean,
@@ -1096,28 +1065,12 @@ private fun RenderCanvasLayerNode(
     onLayerDoubleTapped: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
     onDuplicateLayer: (String) -> Unit,
-    onFlipHorizontalLayer: (String) -> Unit,
     onTransformLayer: (
         layerId: String,
         dxNorm: Float,
         dyNorm: Float,
         scale: Float,
-        rotation: Float,
-        stretchX: Float,
-        stretchY: Float
-    ) -> Unit,
-    onAnchoredStretch: (
-        layerId: String,
-        signX: Float,
-        signY: Float,
-        screenLocalDeltaX: Float,
-        screenLocalDeltaY: Float,
-        boxWpx: Float,
-        boxHpx: Float,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        anchorOffsetLocalX: Float,
-        anchorOffsetLocalY: Float
+        rotation: Float
     ) -> Unit,
     onTextWidthReflow: (
         layerId: String,
@@ -1127,7 +1080,6 @@ private fun RenderCanvasLayerNode(
         canvasWpx: Float,
         canvasHpx: Float
     ) -> Unit,
-    onTextLetterSpacingDrag: (layerId: String, deltaEm: Float) -> Unit = { _, _ -> },
     onTransformFillMedia: (
         dxRatio: Float,
         dyRatio: Float,
@@ -1161,18 +1113,9 @@ private fun RenderCanvasLayerNode(
         isPrimarySelected &&
         (parentGroup == null || !parentGroup.isExpanded) &&
         hasActiveTextureRecursive(interactiveTarget)
-    val isBeingStretched = !isPreviewMirror &&
-        isStretchMode &&
-        isPrimarySelected &&
-        !isBeingCropped &&
-        !isFillMediaEditActive &&
-        !effectiveLocked &&
-        !transformLocks.stretchLocked &&
-        parentGroup == null
     val showDots = (isPrimarySelected || isMultiSelected) &&
         !isBeingCropped &&
-        !isFillMediaEditActive &&
-        !isBeingStretched
+        !isFillMediaEditActive
     val hideSelectionVisuals = isCreatorViewActive && !isPreviewMirror
     val dotAccent = if (isPrimarySelected) Color(0xFF54C5F8) else StudioEmerald
 
@@ -1238,8 +1181,8 @@ private fun RenderCanvasLayerNode(
             val layerScreenDeltaConverter: (Offset) -> Offset = { localDelta ->
                 val t = liveTargetLayer
                 val c = liveChildLayer
-                val sx = t.scale * t.stretchX * if (parentGroup != null) c.scale * c.stretchX else 1f
-                val sy = t.scale * t.stretchY * if (parentGroup != null) c.scale * c.stretchY else 1f
+                val sx = t.scale * if (parentGroup != null) c.scale else 1f
+                val sy = t.scale * if (parentGroup != null) c.scale else 1f
                 val totalRotDeg = t.rotationDeg + if (parentGroup != null) c.rotationDeg else 0f
                 val unscaledX = localDelta.x * sx
                 val unscaledY = localDelta.y * sy
@@ -1293,9 +1236,7 @@ private fun RenderCanvasLayerNode(
                                     dxCanvasPx / liveCanvasWpx.coerceAtLeast(1f),
                                     dyCanvasPx / liveCanvasHpx.coerceAtLeast(1f),
                                     1f,
-                                    0f,
-                                    1f,
-                                    1f
+                                    0f
                                 )
                             }
                         },
@@ -1306,9 +1247,7 @@ private fun RenderCanvasLayerNode(
                                     0f,
                                     0f,
                                     zoomFactor,
-                                    0f,
-                                    1f,
-                                    1f
+                                    0f
                                 )
                             }
                         }
@@ -1335,8 +1274,8 @@ private fun RenderCanvasLayerNode(
         !(layer is GroupLayer && layer.isExpanded)
 
     val tinyTouchAssistRectPx: RectF? = if (showTinyTouchAssist) {
-        val sxEff = (layer.scale * layer.stretchX).coerceAtLeast(0.0005f)
-        val syEff = (layer.scale * layer.stretchY).coerceAtLeast(0.0005f)
+        val sxEff = layer.scale.coerceAtLeast(0.0005f)
+        val syEff = layer.scale.coerceAtLeast(0.0005f)
         val approxBaseSize: Pair<Float, Float> = when (layer) {
             is ImageLayer -> {
                 val bmp = imageBitmaps[layer.uriString]
@@ -1455,9 +1394,7 @@ private fun RenderCanvasLayerNode(
                                         screenDx / liveCanvasWpx.coerceAtLeast(1f),
                                         screenDy / liveCanvasHpx.coerceAtLeast(1f),
                                         1f,
-                                        0f,
-                                        1f,
-                                        1f
+                                        0f
                                     )
                                 }
                             },
@@ -1468,9 +1405,7 @@ private fun RenderCanvasLayerNode(
                                         0f,
                                         0f,
                                         zoomFactor,
-                                        0f,
-                                        1f,
-                                        1f
+                                        0f
                                     )
                                 }
                             }
@@ -1486,8 +1421,8 @@ private fun RenderCanvasLayerNode(
                 translationX = layer.offsetXNorm * canvasWpx
                 translationY = layer.offsetYNorm * canvasHpx
                 rotationZ = layer.rotationDeg
-                scaleX = layer.scale * layer.stretchX
-                scaleY = layer.scale * layer.stretchY
+                scaleX = layer.scale
+                scaleY = layer.scale
                 alpha = if (deferAlphaToPaint) 1f else layer.opacity
             },
         contentAlignment = Alignment.Center
@@ -1761,8 +1696,8 @@ private fun RenderCanvasLayerNode(
                                 InteractiveCropOverlay(
                                     crop = displayCrop,
                                     maskBoundsNorm = maskBounds,
-                                    effectiveScaleX = (layer.scale * layer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.05f),
-                                    effectiveScaleY = (layer.scale * layer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                    effectiveScaleX = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                    effectiveScaleY = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
                                     hideVisuals = hideSelectionVisuals,
                                     onBeginTransaction = onBeginTransformTransaction,
                                     onUpdateTransient = wrappedUpdateCrop,
@@ -1787,24 +1722,7 @@ private fun RenderCanvasLayerNode(
                             )
                         }
 
-                        if (isBeingStretched) {
-                            StretchHandlesOverlay(
-                                targetLayer = layer,
-                                boxWpx = boxWpx,
-                                boxHpx = boxHpx,
-                                originX = groupOriginX,
-                                originY = groupOriginY,
-                                localRect = groupEffLocalRect,
-                                parentScale = parentScale,
-                                canvasZoom = canvasZoom,
-                                canvasWpx = canvasWpx,
-                                canvasHpx = canvasHpx,
-                                hideVisuals = hideSelectionVisuals,
-                                onBeginTransaction = onBeginTransformTransaction,
-                                onEndTransaction = onEndTransformTransaction,
-                                onAnchoredStretch = onAnchoredStretch
-                            )
-                        } else if (showDots && !effectiveLocked) {
+                        if (showDots && !effectiveLocked) {
                             val visSilhouetteRect = remember(
                                 groupEffLocalRect,
                                 boxWpx,
@@ -1842,7 +1760,6 @@ private fun RenderCanvasLayerNode(
                                 rotationLocked = transformLocks.rotationLocked,
                                 zoomLocked = transformLocks.zoomLocked,
                                 onDeleteLayer = onDeleteLayer,
-                                onFlipHorizontalLayer = onFlipHorizontalLayer,
                                 onTransformLayer = onTransformLayer,
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
@@ -1934,7 +1851,6 @@ private fun RenderCanvasLayerNode(
                                         fontRenderEngine = fontRenderEngine,
                                         isZoomMode = isZoomMode,
                                         isCropMode = isCropMode,
-                                        isStretchMode = isStretchMode,
                                         isEditingFillMedia = isEditingFillMedia,
                                         isPreviewMirror = isPreviewMirror,
                                         isCreatorViewActive = isCreatorViewActive,
@@ -1946,11 +1862,8 @@ private fun RenderCanvasLayerNode(
                                         onLayerDoubleTapped = onLayerDoubleTapped,
                                         onDeleteLayer = onDeleteLayer,
                                         onDuplicateLayer = onDuplicateLayer,
-                                        onFlipHorizontalLayer = onFlipHorizontalLayer,
                                         onTransformLayer = onTransformLayer,
-                                        onAnchoredStretch = onAnchoredStretch,
                                         onTextWidthReflow = onTextWidthReflow,
-                                        onTextLetterSpacingDrag = onTextLetterSpacingDrag,
                                         onTransformFillMedia = onTransformFillMedia,
                                         onBeginTransformTransaction = onBeginTransformTransaction,
                                         onEndTransformTransaction = onEndTransformTransaction,
@@ -1962,24 +1875,7 @@ private fun RenderCanvasLayerNode(
                             }
                         }
 
-                        if (!layer.isExpanded && isBeingStretched) {
-                            StretchHandlesOverlay(
-                                targetLayer = layer,
-                                boxWpx = boxWpx,
-                                boxHpx = boxHpx,
-                                originX = groupOriginX,
-                                originY = groupOriginY,
-                                localRect = groupEffLocalRect,
-                                parentScale = parentScale,
-                                canvasZoom = canvasZoom,
-                                canvasWpx = canvasWpx,
-                                canvasHpx = canvasHpx,
-                                hideVisuals = hideSelectionVisuals,
-                                onBeginTransaction = onBeginTransformTransaction,
-                                onEndTransaction = onEndTransformTransaction,
-                                onAnchoredStretch = onAnchoredStretch
-                            )
-                        } else if (!layer.isExpanded && showDots && !effectiveLocked) {
+                        if (!layer.isExpanded && showDots && !effectiveLocked) {
                             val visSilhouetteRect = remember(
                                 groupEffLocalRect,
                                 boxWpx,
@@ -2014,7 +1910,6 @@ private fun RenderCanvasLayerNode(
                                 rotationLocked = transformLocks.rotationLocked,
                                 zoomLocked = transformLocks.zoomLocked,
                                 onDeleteLayer = onDeleteLayer,
-                                onFlipHorizontalLayer = onFlipHorizontalLayer,
                                 onTransformLayer = onTransformLayer,
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
@@ -2291,8 +2186,8 @@ private fun RenderCanvasLayerNode(
                                     InteractiveCropOverlay(
                                         crop = displayCrop,
                                         maskBoundsNorm = maskBounds,
-                                        effectiveScaleX = (layer.scale * layer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.05f),
-                                        effectiveScaleY = (layer.scale * layer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                        effectiveScaleX = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                        effectiveScaleY = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
                                         hideVisuals = hideSelectionVisuals,
                                         onBeginTransaction = onBeginTransformTransaction,
                                         onUpdateTransient = wrappedUpdateCrop,
@@ -2317,24 +2212,7 @@ private fun RenderCanvasLayerNode(
                                 )
                             }
 
-                            if (isBeingStretched) {
-                                StretchHandlesOverlay(
-                                    targetLayer = layer,
-                                    boxWpx = boxWpx,
-                                    boxHpx = boxHpx,
-                                    originX = imgOriginX,
-                                    originY = imgOriginY,
-                                    localRect = imgEffLocalRect,
-                                    parentScale = parentScale,
-                                    canvasZoom = canvasZoom,
-                                    canvasWpx = canvasWpx,
-                                    canvasHpx = canvasHpx,
-                                    hideVisuals = hideSelectionVisuals,
-                                    onBeginTransaction = onBeginTransformTransaction,
-                                    onEndTransaction = onEndTransformTransaction,
-                                    onAnchoredStretch = onAnchoredStretch
-                                )
-                            } else if (showDots && parentGroup == null) {
+                            if (showDots && parentGroup == null) {
                                 val visSilhouetteRect = remember(
                                     imgEffLocalRect,
                                     boxWpx,
@@ -2372,7 +2250,6 @@ private fun RenderCanvasLayerNode(
                                     rotationLocked = transformLocks.rotationLocked,
                                     zoomLocked = transformLocks.zoomLocked,
                                     onDeleteLayer = onDeleteLayer,
-                                    onFlipHorizontalLayer = onFlipHorizontalLayer,
                                     onTransformLayer = onTransformLayer,
                                     onBeginTransformTransaction = onBeginTransformTransaction,
                                     onEndTransformTransaction = onEndTransformTransaction,
@@ -2551,24 +2428,7 @@ private fun RenderCanvasLayerNode(
                                     .testTag("layer_hit_box_${layer.id}")
                             )
 
-                            if (isBeingStretched) {
-                                StretchHandlesOverlay(
-                                    targetLayer = layer,
-                                    boxWpx = boxWpx,
-                                    boxHpx = boxHpx,
-                                    originX = imgOriginX,
-                                    originY = imgOriginY,
-                                    localRect = imgEffLocalRect,
-                                    parentScale = parentScale,
-                                    canvasZoom = canvasZoom,
-                                    canvasWpx = canvasWpx,
-                                    canvasHpx = canvasHpx,
-                                    hideVisuals = hideSelectionVisuals,
-                                    onBeginTransaction = onBeginTransformTransaction,
-                                    onEndTransaction = onEndTransformTransaction,
-                                    onAnchoredStretch = onAnchoredStretch
-                                )
-                            } else if (showDots && parentGroup == null) {
+                            if (showDots && parentGroup == null) {
                                 val visSilhouetteRect = remember(imgEffLocalRect, boxWpx, boxHpx) {
                                     computeVisualSilhouetteLocalRect(
                                         boxWpx = boxWpx,
@@ -2597,7 +2457,6 @@ private fun RenderCanvasLayerNode(
                                     rotationLocked = transformLocks.rotationLocked,
                                     zoomLocked = transformLocks.zoomLocked,
                                     onDeleteLayer = onDeleteLayer,
-                                    onFlipHorizontalLayer = onFlipHorizontalLayer,
                                     onTransformLayer = onTransformLayer,
                                     onBeginTransformTransaction = onBeginTransformTransaction,
                                     onEndTransformTransaction = onEndTransformTransaction,
@@ -2667,8 +2526,6 @@ private fun RenderCanvasLayerNode(
                     layer.isItalic,
                     layer.isUnderline,
                     layer.isStrikethrough,
-                    layer.letterSpacing,
-                    layer.wordSpacing,
                     layer.lineSpacingMultiplier,
                     layer.align,
                     layer.wrapWidthNorm,
@@ -2697,8 +2554,6 @@ private fun RenderCanvasLayerNode(
                     layer.isItalic,
                     layer.isUnderline,
                     layer.isStrikethrough,
-                    layer.letterSpacing,
-                    layer.wordSpacing,
                     layer.lineSpacingMultiplier,
                     layer.align,
                     layer.wrapWidthNorm,
@@ -2789,9 +2644,6 @@ private fun RenderCanvasLayerNode(
                         layer.strokeColorArgb,
                         layer.bgPillEnabled,
                         layer.bgPillColorArgb,
-                        layer.letterSpacing,
-                        layer.wordSpacing,
-                        layer.spacingEnabled,
                         layer.lineSpacingMultiplier,
                         layer.align,
                         layer.wrapWidthNorm,
@@ -2976,8 +2828,8 @@ private fun RenderCanvasLayerNode(
                             ) {
                                 InteractiveCropOverlay(
                                     crop = layer.liveCrop.normalized(),
-                                    effectiveScaleX = (layer.scale * layer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.05f),
-                                    effectiveScaleY = (layer.scale * layer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                    effectiveScaleX = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
+                                    effectiveScaleY = (layer.scale * parentScale * canvasZoom).coerceAtLeast(0.05f),
                                     hideVisuals = hideSelectionVisuals,
                                     onBeginTransaction = onBeginTransformTransaction,
                                     onUpdateTransient = onUpdateCropTransient,
@@ -3002,24 +2854,7 @@ private fun RenderCanvasLayerNode(
                             )
                         }
 
-                        if (isBeingStretched) {
-                            StretchHandlesOverlay(
-                                targetLayer = layer,
-                                boxWpx = boxWpx,
-                                boxHpx = boxHpx,
-                                originX = textOriginX,
-                                originY = textOriginY,
-                                localRect = textEffLocalRect,
-                                parentScale = parentScale,
-                                canvasZoom = canvasZoom,
-                                canvasWpx = canvasWpx,
-                                canvasHpx = canvasHpx,
-                                hideVisuals = hideSelectionVisuals,
-                                onBeginTransaction = onBeginTransformTransaction,
-                                onEndTransaction = onEndTransformTransaction,
-                                onAnchoredStretch = onAnchoredStretch
-                            )
-                        } else if (showDots && parentGroup == null) {
+                        if (showDots && parentGroup == null) {
                             val visSilhouetteRect = remember(
                                 textEffLocalRect,
                                 boxWpx,
@@ -3057,7 +2892,6 @@ private fun RenderCanvasLayerNode(
                                 rotationLocked = transformLocks.rotationLocked,
                                 zoomLocked = transformLocks.zoomLocked,
                                 onDeleteLayer = onDeleteLayer,
-                                onFlipHorizontalLayer = onFlipHorizontalLayer,
                                 onTransformLayer = onTransformLayer,
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
@@ -3162,24 +2996,7 @@ private fun RenderCanvasLayerNode(
                                 .testTag("layer_hit_box_${layer.id}")
                         )
 
-                        if (isBeingStretched) {
-                            StretchHandlesOverlay(
-                                targetLayer = layer,
-                                boxWpx = boxWpx,
-                                boxHpx = boxHpx,
-                                originX = textOriginX,
-                                originY = textOriginY,
-                                localRect = textEffLocalRect,
-                                parentScale = parentScale,
-                                canvasZoom = canvasZoom,
-                                canvasWpx = canvasWpx,
-                                canvasHpx = canvasHpx,
-                                hideVisuals = hideSelectionVisuals,
-                                onBeginTransaction = onBeginTransformTransaction,
-                                onEndTransaction = onEndTransformTransaction,
-                                onAnchoredStretch = onAnchoredStretch
-                            )
-                        } else if (showDots && parentGroup == null) {
+                        if (showDots && parentGroup == null) {
                             val extraGlowPad = if (layer.glowEnabled) {
                                 ((layer.glowSize + layer.glowSpread) * (effPx / 36f) * 0.9f + 12f).coerceIn(8f, 160f)
                             } else 6f
@@ -3217,7 +3034,6 @@ private fun RenderCanvasLayerNode(
                                 rotationLocked = transformLocks.rotationLocked,
                                 zoomLocked = transformLocks.zoomLocked,
                                 onDeleteLayer = onDeleteLayer,
-                                onFlipHorizontalLayer = onFlipHorizontalLayer,
                                 onTransformLayer = onTransformLayer,
                                 onBeginTransformTransaction = onBeginTransformTransaction,
                                 onEndTransformTransaction = onEndTransformTransaction,
@@ -3235,9 +3051,6 @@ private fun RenderCanvasLayerNode(
                                     layer.glowEnabled,
                                     layer.glowSpread,
                                     layer.glowSize,
-                                    layer.letterSpacing,
-                                    layer.wordSpacing,
-                                    layer.spacingEnabled,
                                     layer.lineSpacingMultiplier,
                                     layer.align,
                                     layer.wrapWidthNorm,
@@ -3620,8 +3433,8 @@ private fun renderGroupChildToAndroidCanvas(
     canvas.translate(layer.offsetXNorm * canvasWpx, layer.offsetYNorm * canvasHpx)
     canvas.rotate(layer.rotationDeg)
     canvas.scale(
-        layer.scale * layer.stretchX * if (layer.flipHorizontal) -1f else 1f,
-        layer.scale * layer.stretchY * if (layer.flipVertical) -1f else 1f
+        layer.scale * if (layer.flipHorizontal) -1f else 1f,
+        layer.scale * if (layer.flipVertical) -1f else 1f
     )
 
     when (layer) {
@@ -4001,16 +3814,13 @@ private fun SelectionDotHandlesOverlay(
     rotationLocked: Boolean = false,
     zoomLocked: Boolean = false,
     onDeleteLayer: (String) -> Unit = {},
-    onFlipHorizontalLayer: (String) -> Unit = {},
     onTransformLayer: (
         layerId: String,
         dxNorm: Float,
         dyNorm: Float,
         scale: Float,
-        rotation: Float,
-        stretchX: Float,
-        stretchY: Float
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+        rotation: Float
+    ) -> Unit = { _, _, _, _, _ -> },
     onBeginTransformTransaction: () -> Unit = {},
     onEndTransformTransaction: () -> Unit = {},
     silhouetteLocalRect: RectF = localRect,
@@ -4027,8 +3837,8 @@ private fun SelectionDotHandlesOverlay(
         originY = originY,
         localRect = localRect,
         transform3D = liveLayer.transform3D,
-        effectiveScaleX = (liveLayer.scale * liveLayer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.001f),
-        effectiveScaleY = (liveLayer.scale * liveLayer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.001f),
+        effectiveScaleX = (liveLayer.scale * parentScale * canvasZoom).coerceAtLeast(0.001f),
+        effectiveScaleY = (liveLayer.scale * parentScale * canvasZoom).coerceAtLeast(0.001f),
         frameColor = dotColor,
         silhouetteLocalRect = silhouetteLocalRect,
         silhouetteKey = silhouetteKey,
@@ -4058,16 +3868,13 @@ private fun TextSelectionHandlesOverlay(
     rotationLocked: Boolean = false,
     zoomLocked: Boolean = false,
     onDeleteLayer: (String) -> Unit = {},
-    onFlipHorizontalLayer: (String) -> Unit = {},
     onTransformLayer: (
         layerId: String,
         dxNorm: Float,
         dyNorm: Float,
         scale: Float,
-        rotation: Float,
-        stretchX: Float,
-        stretchY: Float
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+        rotation: Float
+    ) -> Unit = { _, _, _, _, _ -> },
     onBeginTransformTransaction: () -> Unit = {},
     onEndTransformTransaction: () -> Unit = {},
     silhouetteLocalRect: RectF = localRect,
@@ -4084,8 +3891,8 @@ private fun TextSelectionHandlesOverlay(
         originY = originY,
         localRect = localRect,
         transform3D = liveLayer.transform3D,
-        effectiveScaleX = (liveLayer.scale * liveLayer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.001f),
-        effectiveScaleY = (liveLayer.scale * liveLayer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.001f),
+        effectiveScaleX = (liveLayer.scale * parentScale * canvasZoom).coerceAtLeast(0.001f),
+        effectiveScaleY = (liveLayer.scale * parentScale * canvasZoom).coerceAtLeast(0.001f),
         frameColor = dotColor,
         silhouetteLocalRect = silhouetteLocalRect,
         silhouetteKey = silhouetteKey,
@@ -4445,397 +4252,6 @@ private fun VisualOnlySelectionFrameOverlay(
                 )
             }
             drawContext.canvas.restore()
-        }
-    }
-}
-
-@Composable
-private fun StretchHandlesOverlay(
-    targetLayer: EditorLayer,
-    boxWpx: Float,
-    boxHpx: Float,
-    originX: Float,
-    originY: Float,
-    localRect: RectF,
-    parentScale: Float,
-    canvasZoom: Float,
-    canvasWpx: Float,
-    canvasHpx: Float,
-    hideVisuals: Boolean,
-    onBeginTransaction: () -> Unit,
-    onEndTransaction: () -> Unit,
-    onAnchoredStretch: (
-        layerId: String,
-        signX: Float,
-        signY: Float,
-        screenLocalDeltaX: Float,
-        screenLocalDeltaY: Float,
-        boxWpx: Float,
-        boxHpx: Float,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        anchorOffsetLocalX: Float,
-        anchorOffsetLocalY: Float
-    ) -> Unit
-) {
-    val density = LocalDensity.current
-    val liveLayer by rememberUpdatedState(targetLayer)
-    val liveParentScale by rememberUpdatedState(parentScale)
-    val liveCanvasZoom by rememberUpdatedState(canvasZoom)
-    val effBounds = remember(localRect, boxWpx, boxHpx, targetLayer.transform3D) {
-        if (targetLayer.transform3D.isIdentity()) {
-            localRect
-        } else {
-            val quad = LayerTransformMatrix.mapQuadForRect(
-                left = localRect.left,
-                top = localRect.top,
-                right = localRect.right,
-                bottom = localRect.bottom,
-                boxW = boxWpx.coerceAtLeast(1f),
-                boxH = boxHpx.coerceAtLeast(1f),
-                transform3D = targetLayer.transform3D
-            )
-            val bb = LayerTransformMatrix.computeQuadBoundingBox(quad, paddingPx = 0f)
-            RectF(bb.minX, bb.minY, bb.maxX, bb.maxY)
-        }
-    }
-
-    val sl = originX + effBounds.left
-    val st = originY + effBounds.top
-    val sr = originX + effBounds.right
-    val sb = originY + effBounds.bottom
-    val visWpx = effBounds.width().coerceAtLeast(1f)
-    val visHpx = effBounds.height().coerceAtLeast(1f)
-    val anchorOffX = effBounds.centerX() - boxWpx * 0.5f
-    val anchorOffY = effBounds.centerY() - boxHpx * 0.5f
-
-    val sx = (targetLayer.scale * targetLayer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.05f)
-    val sy = (targetLayer.scale * targetLayer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.05f)
-
-    val lDp = with(density) { sl.toDp() }
-    val tDp = with(density) { st.toDp() }
-    val rDp = with(density) { sr.toDp() }
-    val bDp = with(density) { sb.toDp() }
-    val cxDp = (lDp + rDp) * 0.5f
-    val cyDp = (tDp + bDp) * 0.5f
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("stretch_handles_overlay_${targetLayer.id}")
-    ) {
-        if (!hideVisuals) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val frameL = sl * sx
-                val frameT = st * sy
-                val frameR = sr * sx
-                val frameB = sb * sy
-                drawContext.canvas.save()
-                drawContext.canvas.scale(1f / sx, 1f / sy)
-                drawRect(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    topLeft = Offset(frameL, frameT),
-                    size = Size((frameR - frameL).coerceAtLeast(1f), (frameB - frameT).coerceAtLeast(1f)),
-                    style = Stroke(width = 3.2.dp.toPx())
-                )
-                drawRect(
-                    color = MinimalistRoyalBlue,
-                    topLeft = Offset(frameL, frameT),
-                    size = Size((frameR - frameL).coerceAtLeast(1f), (frameB - frameT).coerceAtLeast(1f)),
-                    style = Stroke(width = 1.8.dp.toPx())
-                )
-                drawContext.canvas.restore()
-            }
-        }
-
-        fun dispatchStretch(signX: Float, signY: Float, canvasDx: Float, canvasDy: Float) {
-            onAnchoredStretch(
-                liveLayer.id,
-                signX,
-                signY,
-                canvasDx,
-                canvasDy,
-                visWpx,
-                visHpx,
-                canvasWpx,
-                canvasHpx,
-                anchorOffX,
-                anchorOffY
-            )
-        }
-
-        // 4 Edge Stretch Handles (Top, Bottom, Left, Right)
-        StretchDragHandle(
-            xDp = cxDp,
-            yDp = tDp,
-            isHorizontalBar = true,
-            signX = 0f,
-            signY = -1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_edge_top",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(0f, -1f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = cxDp,
-            yDp = bDp,
-            isHorizontalBar = true,
-            signX = 0f,
-            signY = +1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_edge_bottom",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(0f, +1f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = lDp,
-            yDp = cyDp,
-            isHorizontalBar = false,
-            signX = -1f,
-            signY = 0f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_edge_left",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(-1f, 0f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = rDp,
-            yDp = cyDp,
-            isHorizontalBar = false,
-            signX = +1f,
-            signY = 0f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_edge_right",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(+1f, 0f, dx, dy) }
-        )
-
-        // 4 Corner Stretch Handles (TL, TR, BL, BR)
-        StretchDragHandle(
-            xDp = lDp,
-            yDp = tDp,
-            isHorizontalBar = null,
-            signX = -1f,
-            signY = -1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_corner_tl",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(-1f, -1f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = rDp,
-            yDp = tDp,
-            isHorizontalBar = null,
-            signX = +1f,
-            signY = -1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_corner_tr",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(+1f, -1f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = lDp,
-            yDp = bDp,
-            isHorizontalBar = null,
-            signX = -1f,
-            signY = +1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_corner_bl",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(-1f, +1f, dx, dy) }
-        )
-        StretchDragHandle(
-            xDp = rDp,
-            yDp = bDp,
-            isHorizontalBar = null,
-            signX = +1f,
-            signY = +1f,
-            layerId = targetLayer.id,
-            sx = sx,
-            sy = sy,
-            scaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f) to
-                    (liveLayer.scale * liveLayer.stretchY * liveParentScale * liveCanvasZoom).coerceAtLeast(0.05f)
-            },
-            layerScaleProvider = {
-                (liveLayer.scale * liveLayer.stretchX).coerceAtLeast(0.01f) to
-                    (liveLayer.scale * liveLayer.stretchY).coerceAtLeast(0.01f)
-            },
-            hideVisuals = hideVisuals,
-            tag = "stretch_corner_br",
-            onDragStart = onBeginTransaction,
-            onDragEnd = onEndTransaction,
-            onStretchDelta = { dx, dy -> dispatchStretch(+1f, +1f, dx, dy) }
-        )
-    }
-}
-
-@Composable
-private fun StretchDragHandle(
-    xDp: androidx.compose.ui.unit.Dp,
-    yDp: androidx.compose.ui.unit.Dp,
-    isHorizontalBar: Boolean?,
-    signX: Float,
-    signY: Float,
-    layerId: String,
-    sx: Float,
-    sy: Float,
-    scaleProvider: () -> Pair<Float, Float>,
-    layerScaleProvider: () -> Pair<Float, Float>,
-    hideVisuals: Boolean,
-    tag: String,
-    onDragStart: () -> Unit,
-    onDragEnd: () -> Unit,
-    onStretchDelta: (canvasLocalDx: Float, canvasLocalDy: Float) -> Unit
-) {
-    val liveScaleProvider by rememberUpdatedState(scaleProvider)
-    val liveLayerScaleProvider by rememberUpdatedState(layerScaleProvider)
-    val liveOnStretchDelta by rememberUpdatedState(onStretchDelta)
-    val hitW = (40f / sx).dp
-    val hitH = (40f / sy).dp
-    val touchState = LocalDirectTouchLayerState.current
-    Box(
-        modifier = Modifier
-            .offset(x = xDp - hitW * 0.5f, y = yDp - hitH * 0.5f)
-            .size(width = hitW, height = hitH)
-            .pointerInput(tag, layerId, "stretchClaim") {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    touchState?.claimedByHandle = true
-                    touchState?.suppressTapUntilAllUp = true
-                }
-            }
-            .pointerInput(tag, layerId) {
-                detectScaleAwareDragGestures(
-                    effectiveScaleProvider = {
-                        val (csx, csy) = liveScaleProvider()
-                        maxOf(csx, csy)
-                    },
-                    onDragStart = onDragStart,
-                    onDragEnd = onDragEnd
-                ) { _, dragAmount ->
-                    val (lsx, lsy) = liveLayerScaleProvider()
-                    val canvasDx = if (signX != 0f) dragAmount.x * lsx else 0f
-                    val canvasDy = if (signY != 0f) dragAmount.y * lsy else 0f
-                    liveOnStretchDelta(canvasDx, canvasDy)
-                }
-            }
-            .testTag(tag),
-        contentAlignment = Alignment.Center
-    ) {
-        if (!hideVisuals) {
-            if (isHorizontalBar != null) {
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = 1f / sx
-                            scaleY = 1f / sy
-                        }
-                        .size(
-                            width = if (isHorizontalBar) 24.dp else 6.dp,
-                            height = if (isHorizontalBar) 6.dp else 24.dp
-                        )
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MinimalistRoyalBlue)
-                        .border(1.5.dp, Color.White, RoundedCornerShape(999.dp))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = 1f / sx
-                            scaleY = 1f / sy
-                        }
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(MinimalistRoyalBlue)
-                        .border(2.dp, Color.White, CircleShape)
-                )
-            }
         }
     }
 }

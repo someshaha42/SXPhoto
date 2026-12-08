@@ -105,7 +105,6 @@ import kotlin.math.sin
 
 private enum class ElementsSubTab(val label: String) {
     STICKERS("Stickers"),
-    IMPORT("Import"),
     SHAPES("Shapes"),
     DRAW("Draw")
 }
@@ -161,7 +160,6 @@ fun PixelLabElementsPanel(
     onClearStrokes: () -> Unit,
     onDoneDrawing: () -> Unit,
     onCancelDrawing: () -> Unit,
-    onPickPhotosDirect: () -> Unit,
     onAddSticker: (String) -> Unit,
     onAddShapeBitmap: (name: String, bitmap: Bitmap) -> Unit,
     modifier: Modifier = Modifier
@@ -184,7 +182,7 @@ fun PixelLabElementsPanel(
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Sub-tabs matching PixelLab Tab 3 (Hexagon): Stickers | Import | Shapes | Draw
+        // Sub-tabs matching PixelLab Tab 3 (Hexagon): Stickers | Shapes | Draw
         val styleColors = StudioStyleTheme.colors
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -195,7 +193,6 @@ fun PixelLabElementsPanel(
                 val selected = resolvedTab == tab
                 val icon = when (tab) {
                     ElementsSubTab.STICKERS -> Icons.Rounded.EmojiEmotions
-                    ElementsSubTab.IMPORT -> Icons.Rounded.PhotoLibrary
                     ElementsSubTab.SHAPES -> Icons.Rounded.Category
                     ElementsSubTab.DRAW -> Icons.Rounded.Brush
                 }
@@ -279,44 +276,6 @@ fun PixelLabElementsPanel(
                         ) {
                             Text(text = emoji, fontSize = 24.sp)
                         }
-                    }
-                }
-            }
-
-            ElementsSubTab.IMPORT -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassSurface(shape = RoundedCornerShape(16.dp), elevated = true)
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Import Photo / PNG",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Pick an image from your gallery to add as a layer",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = onPickPhotosDirect,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MinimalistRoyalBlue),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("elements_import_button")
-                    ) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import", fontWeight = FontWeight.Bold)
                     }
                 }
             }

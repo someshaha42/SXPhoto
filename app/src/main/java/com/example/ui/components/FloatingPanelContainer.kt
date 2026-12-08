@@ -444,7 +444,7 @@ fun FloatingPreviewWindow(
                 isDraftTextPreview = isDraftTextPreview,
                 onCanvasViewportTransform = { _, _, _ -> },
                 onSelectLayer = {},
-                onTransformLayer = { _, _, _, _, _, _, _ -> },
+                onTransformLayer = { _, _, _, _, _ -> },
                 onEyedropperTap = { _, _ -> }
             )
 

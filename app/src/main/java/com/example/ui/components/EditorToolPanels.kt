@@ -75,7 +75,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -286,9 +285,9 @@ private fun LayerMiniThumbnail(
 }
 
 /**
- * Right-Half Side Layers Drawer opened from the top "Layers" button:
- * - Each layer row defaults to Hide & Lock controls and drag-to-reorder up/down.
- * - Tapping a layer opens a floating options menu (Duplicate, Flip Horizontal, Flip Vertical, Delete).
+ * Compact Side Layers Drawer opened from the top "Layers" button:
+ * - Each layer row provides Duplicate, Hide, Lock & Delete controls and drag-to-reorder up/down.
+ * - Tapping a layer opens a floating options menu (Duplicate, Flip Vertical, Delete).
  * - A floating bottom Merge tool enters checkbox multi-select mode with a confirm (✓) button to group layers.
  */
 @Composable
@@ -303,7 +302,6 @@ fun LayersSideDrawer(
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
     onDuplicateLayer: (String) -> Unit,
-    onFlipHorizontal: (String) -> Unit,
     onFlipVertical: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
     onMoveLayerOrder: (String, Int) -> Unit,
@@ -323,6 +321,7 @@ fun LayersSideDrawer(
     modifier: Modifier = Modifier
 ) {
     val displayLayers = remember(layers) { layers.reversed() }
+    val hasGroupLayers = remember(layers) { layers.any { it is GroupLayer } }
 
     var popupLayerId by remember { mutableStateOf<String?>(null) }
     var isMergeCheckMode by remember { mutableStateOf(false) }
@@ -353,8 +352,7 @@ fun LayersSideDrawer(
         shape = drawerShape,
         modifier = modifier
             .fillMaxHeight()
-            .widthIn(min = 264.dp, max = 380.dp)
-            .fillMaxWidth(0.76f)
+            .width(if (hasGroupLayers) 244.dp else 198.dp)
             .glassSurface(shape = drawerShape, strong = true)
             .pointerInput(Unit) { detectTapGestures { popupLayerId = null } }
             .pointerInput(Unit) {
@@ -472,10 +470,6 @@ fun LayersSideDrawer(
                                     popupLayerId = null
                                     onDuplicateLayer(layer.id)
                                 },
-                                onFlipHorizontal = {
-                                    popupLayerId = null
-                                    onFlipHorizontal(layer.id)
-                                },
                                 onFlipVertical = {
                                     popupLayerId = null
                                     onFlipVertical(layer.id)
@@ -548,10 +542,6 @@ fun LayersSideDrawer(
                                             onDuplicateLayer = {
                                                 popupLayerId = null
                                                 onDuplicateLayer(child.id)
-                                            },
-                                            onFlipHorizontal = {
-                                                popupLayerId = null
-                                                onFlipHorizontal(child.id)
                                             },
                                             onFlipVertical = {
                                                 popupLayerId = null
@@ -728,7 +718,6 @@ private fun DrawerLayerRow(
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
     onDuplicateLayer: () -> Unit,
-    onFlipHorizontal: () -> Unit,
     onFlipVertical: () -> Unit,
     onDeleteLayer: () -> Unit,
     onMoveUp: () -> Unit,
@@ -820,24 +809,22 @@ private fun DrawerLayerRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    LayerMiniThumbnail(layer = layer, imageBitmaps = imageBitmaps)
-                }
-
                 Row(
-                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LayerMiniThumbnail(layer = layer, imageBitmaps = imageBitmaps)
+                    }
+
                     if (!isMergeCheckMode && (onToggleGroupExpand != null || onUngroup != null)) {
                         if (onToggleGroupExpand != null) {
                             Icon(
@@ -888,7 +875,7 @@ private fun DrawerLayerRow(
                         }
                     }
                 } else {
-                    // Enlarged Hide, Lock, Delete buttons with exact bounds so touch spillover cannot steal row-center clicks
+                    // Enlarged Duplicate, Hide, Lock, Delete buttons with exact bounds so touch spillover cannot steal row-center clicks
                     val baseViewConfig = LocalViewConfiguration.current
                     val compactViewConfig = remember(baseViewConfig) {
                         object : ViewConfiguration by baseViewConfig {
@@ -913,29 +900,6 @@ private fun DrawerLayerRow(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = "Duplicate Layer",
                                     tint = styleColors.ink,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        role = Role.Button,
-                                        enabled = !layer.locked,
-                                        onClick = onFlipHorizontal
-                                    )
-                                    .testTag("drawer_flip_h_${layer.id}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SwapHoriz,
-                                    contentDescription = "Flip Horizontal",
-                                    tint = when {
-                                        layer.locked -> styleColors.ink.copy(alpha = 0.35f)
-                                        layer.flipHorizontal -> styleColors.minimalistPrimary
-                                        else -> styleColors.ink
-                                    },
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -1055,13 +1019,6 @@ private fun DrawerLayerRow(
                             tint = popupInk,
                             testTag = "drawer_popup_duplicate_${layer.id}",
                             onClick = onDuplicateLayer
-                        )
-                        DrawerPopupActionItem(
-                            icon = Icons.Rounded.SwapHoriz,
-                            label = "Flip Horizontal",
-                            tint = popupInk,
-                            testTag = "drawer_popup_flip_h_${layer.id}",
-                            onClick = onFlipHorizontal
                         )
                         DrawerPopupActionItem(
                             icon = Icons.Rounded.SwapVert,
@@ -1334,7 +1291,6 @@ fun TextToolPanel(
     activeFont: FontMetadata?,
     onTextChangeLive: (String) -> Unit,
     onConfirmText: () -> Unit,
-    onCycleTextCase: () -> Unit,
     onOpenFontLibrary: () -> Unit,
     onUpdateTextLayer: ((TextLayer) -> TextLayer) -> Unit,
     onUpdateTextLayerTransient: ((TextLayer) -> TextLayer) -> Unit = onUpdateTextLayer,
@@ -1532,15 +1488,6 @@ fun TextToolPanel(
                 label = { Icon(Icons.Rounded.FormatBold, contentDescription = "Bold") },
                 modifier = Modifier.testTag("text_bold_chip")
             )
-
-            FilledTonalButton(
-                onClick = onCycleTextCase,
-                colors = studioTonalButtonColors(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("text_case_aa_button")
-            ) {
-                Text("Aa", fontWeight = FontWeight.Bold)
-            }
 
             FilterChip(
                 selected = activeStyle.isItalic,
@@ -2912,156 +2859,6 @@ fun SaveExportDialog(
     )
 }
 
-enum class SpacingSubMode {
-    LETTER,
-    WORD
-}
-
-@Composable
-fun SpacingToolPanel(
-    selectedTextLayer: TextLayer?,
-    draftStyle: TextLayer,
-    onUpdateTextLayer: ((TextLayer) -> TextLayer) -> Unit,
-    onUpdateTextLayerTransient: ((TextLayer) -> TextLayer) -> Unit,
-    onEndTransaction: () -> Unit,
-    onToggleSpacingEnabled: (Boolean) -> Unit = {},
-    onResetSpacing: () -> Unit = {},
-    onDone: () -> Unit = {}
-) {
-    val activeStyle = selectedTextLayer ?: draftStyle
-    val isSpacingEnabled = activeStyle.spacingEnabled
-    var spacingMode by remember { mutableStateOf(SpacingSubMode.LETTER) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Header row: Title + Switch + Reset + Done
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Spacing",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Switch(
-                checked = isSpacingEnabled,
-                onCheckedChange = onToggleSpacingEnabled,
-                modifier = Modifier.testTag("spacing_toggle_switch")
-            )
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(
-                onClick = onResetSpacing,
-                shape = RoundedCornerShape(999.dp),
-                colors = studioOutlinedButtonColors(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("spacing_reset_button")
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Reset Spacing", modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Reset")
-            }
-            Button(
-                onClick = onDone,
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MinimalistRoyalBlue, contentColor = Color.White),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("spacing_done_button")
-            ) {
-                Icon(Icons.Rounded.Check, contentDescription = "Done", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        val spacingStyleColors = StudioStyleTheme.colors
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(
-                Triple(SpacingSubMode.LETTER, "Letter Spacing", "spacing_mode_letter_chip"),
-                Triple(SpacingSubMode.WORD, "Word Spacing", "spacing_mode_word_chip")
-            ).forEach { (mode, label, tag) ->
-                val selected = spacingMode == mode
-                val tint = spacingStyleColors.ink
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .neumorphicRaised(
-                            cornerRadius = 12.dp,
-                            surfaceOverride = if (selected) {
-                                spacingStyleColors.minimalistPrimary.copy(alpha = if (spacingStyleColors.isDark) 0.22f else 0.14f)
-                            } else {
-                                spacingStyleColors.neuSurface
-                            },
-                            selectedBorderColor = if (selected) {
-                                spacingStyleColors.minimalistPrimary.copy(alpha = 0.72f)
-                            } else {
-                                spacingStyleColors.glassBorderSubtle
-                            },
-                            borderWidth = 1.dp
-                        )
-                        .clickable { spacingMode = mode }
-                        .minimumInteractiveComponentSize()
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag(tag),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        color = tint,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        when (spacingMode) {
-            SpacingSubMode.LETTER -> {
-                InfiniteSlider(
-                    value = activeStyle.letterSpacing,
-                    onValueChange = { newVal ->
-                        onUpdateTextLayerTransient { it.copy(letterSpacing = newVal) }
-                    },
-                    onValueChangeFinished = onEndTransaction,
-                    label = "Letter Spacing",
-                    minValue = -0.04f,
-                    maxValue = 2.0f,
-                    sensitivityPerFullSwipe = 0.5f,
-                    modifier = Modifier.testTag("letter_spacing_slider")
-                )
-            }
-            SpacingSubMode.WORD -> {
-                InfiniteSlider(
-                    value = activeStyle.wordSpacing,
-                    onValueChange = { newVal ->
-                        onUpdateTextLayerTransient { it.copy(wordSpacing = newVal) }
-                    },
-                    onValueChangeFinished = onEndTransaction,
-                    label = "Word Spacing",
-                    minValue = -10f,
-                    maxValue = 50f,
-                    sensitivityPerFullSwipe = 20f,
-                    modifier = Modifier.testTag("word_spacing_slider")
-                )
-            }
-        }
-    }
-}
-
 @Composable
 fun RotateTransformPanel(
     selectedLayer: EditorLayer?,
@@ -3141,93 +2938,3 @@ fun RotateTransformPanel(
         }
     }
 }
-
-@Composable
-fun StretchToolPanel(
-    selectedLayer: EditorLayer? = null,
-    stretchLocked: Boolean = false,
-    canUndo: Boolean = false,
-    canRedo: Boolean = false,
-    onUndo: () -> Unit = {},
-    onRedo: () -> Unit = {},
-    onReset: () -> Unit = {}
-) {
-    val sx = selectedLayer?.stretchX ?: 1f
-    val sy = selectedLayer?.stretchY ?: 1f
-    val enabled = selectedLayer != null && !selectedLayer.locked && !stretchLocked
-    val hasStretchChanged = enabled &&
-        (kotlin.math.abs(sx - 1f) > 0.005f || kotlin.math.abs(sy - 1f) > 0.005f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .testTag("stretch_tool_panel"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        OutlinedButton(
-            onClick = onUndo,
-            enabled = canUndo,
-            shape = RoundedCornerShape(999.dp),
-            colors = studioOutlinedButtonColors(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("stretch_undo_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Undo,
-                contentDescription = "Undo Stretch",
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Undo", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-        }
-
-        OutlinedButton(
-            onClick = onRedo,
-            enabled = canRedo,
-            shape = RoundedCornerShape(999.dp),
-            colors = studioOutlinedButtonColors(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("stretch_redo_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Redo,
-                contentDescription = "Redo Stretch",
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Redo", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-        }
-
-        OutlinedButton(
-            onClick = onReset,
-            enabled = hasStretchChanged,
-            shape = RoundedCornerShape(999.dp),
-            colors = studioOutlinedButtonColors(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("stretch_reset_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Replay,
-                contentDescription = "Reset Stretch",
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Reset", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-        }
-    }
-}
-
-
-
-

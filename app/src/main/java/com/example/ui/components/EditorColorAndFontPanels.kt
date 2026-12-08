@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Colorize
-import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEmotions
@@ -46,7 +45,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -147,81 +145,6 @@ private val EXTENDED_PALETTE_SWATCHES = listOf(
     0xFFA16207L,
     0xFF78350FL
 )
-
-@Composable
-fun PhotoImportToolPanel(
-    selectedImageLayer: ImageLayer?,
-    totalPhotoCount: Int,
-    onImportFromGallery: () -> Unit,
-    onOpenCrop: () -> Unit,
-    onOpenAdjust: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Photo",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (totalPhotoCount == 0) "Tap Import to pick from gallery" else "$totalPhotoCount photo(s) on canvas",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Button(
-                onClick = onImportFromGallery,
-                colors = ButtonDefaults.buttonColors(containerColor = MinimalistRoyalBlue, contentColor = Color.White),
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("photo_panel_import_button")
-            ) {
-                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Import", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (selectedImageLayer != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onOpenCrop,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = studioOutlinedButtonColors(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Crop")
-                }
-                OutlinedButton(
-                    onClick = onOpenAdjust,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = studioOutlinedButtonColors(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Adjust")
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun FontBrowserToolPanel(

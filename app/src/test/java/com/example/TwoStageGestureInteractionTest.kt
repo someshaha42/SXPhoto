@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.TextLayer
 import com.example.ui.StudioViewModel
-import com.example.ui.ToolDrawerTab
 import com.example.ui.screens.EditorScreen
 import com.example.ui.theme.PixelForgeTheme
 import org.junit.Assert.assertEquals
@@ -55,7 +54,6 @@ class TwoStageGestureInteractionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -138,54 +136,5 @@ class TwoStageGestureInteractionTest {
         assertTrue("Selected bottomId must have zoomed via 2nd finger (scale=${bottomAfter.scale})", bottomAfter.scale > 1.05f)
         assertEquals("Overlapping topId must stay completely unmoved", topBefore.offsetXNorm, topAfter.offsetXNorm, 0.0001f)
         assertEquals("Overlapping topId must stay completely unzoomed", topBefore.scale, topAfter.scale, 0.0001f)
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun stage2SupportsHandleRotationAndStretchWhilePreservingSelection() {
-        val vm = StudioViewModel(context as android.app.Application)
-        var textId = ""
-        composeRule.runOnUiThread {
-            vm.createNewProject()
-            textId = vm.addTextLayer("TRANSFORM")!!
-            vm.selectLayer(null)
-        }
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                EditorScreen(
-                    viewModel = vm,
-                    onNavigateBack = {},
-                    onPickPhotosDirect = {},
-                    onOpenFontLibrary = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        // Double tap on unselected TextLayer: Tap 1 selects on release, Tap 2 opens inline editor cleanly
-        composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
-            doubleClick(center)
-        }
-        composeRule.waitForIdle()
-        assertEquals(textId, vm.document.value.selectedLayerId)
-        assertTrue("Double tap on TextLayer should still enter inline text editing", vm.isInlineTextEditing.value)
-
-        // Close inline editor, keep selected -> Stage 2 Stretch handle preserves selection
-        composeRule.runOnUiThread {
-            vm.cancelInlineTextEditing()
-            vm.openToolDrawer(ToolDrawerTab.STRETCH)
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("stretch_edge_right", useUnmergedTree = true).performTouchInput {
-            down(center)
-            moveBy(Offset(55f, 0f))
-            up()
-        }
-        composeRule.waitForIdle()
-        val afterStretch = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
-        assertTrue("Stretch handle must resize selected layer width in Stage 2 (stretchX=${afterStretch.stretchX})", afterStretch.stretchX > 1.05f)
-        assertEquals("Stretching selected layer must preserve selection", textId, vm.document.value.selectedLayerId)
     }
 }

@@ -57,11 +57,9 @@ import com.example.model.ThreeDStyleType
 import com.example.data.SavedMediaItem
 import com.example.ui.ExportFeedbackState
 import com.example.ui.ExportPreviewState
-import com.example.ui.PendingImportPhoto
 import com.example.ui.StudioViewModel
 import com.example.ui.ToolDrawerTab
 import com.example.ui.components.FontLibrarySheet
-import com.example.ui.components.PendingPhotoCropOverlay
 import com.example.ui.components.TextToolPanel
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
@@ -92,6 +90,35 @@ class ComposeRegressionTest {
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
 
+    private fun insertTestImageLayer(
+        vm: StudioViewModel,
+        imgFile: java.io.File,
+        width: Int,
+        height: Int
+    ): String {
+        val bmp = android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath)
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val imageLayer = ImageLayer(
+            name = imgFile.nameWithoutExtension,
+            uriString = imgFile.absolutePath,
+            originalWidth = width,
+            originalHeight = height
+        )
+        val bmpField = StudioViewModel::class.java.getDeclaredField("_imageBitmaps").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val bmpFlow = bmpField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<Map<String, Bitmap>>
+        bmpFlow.value = bmpFlow.value + (imageLayer.uriString to bmp)
+
+        val docField = StudioViewModel::class.java.getDeclaredField("_document").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val docFlow = docField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ProjectDocument>
+        docFlow.value = docFlow.value.copy(
+            layers = docFlow.value.layers + imageLayer,
+            selectedLayerId = imageLayer.id
+        )
+        return imageLayer.id
+    }
+
     @Test
     fun textInputRemainsMountedAndFocusedWhenCompactImeModeToggles() {
         var textState by mutableStateOf("")
@@ -107,7 +134,6 @@ class ComposeRegressionTest {
                     activeFont = null,
                     onTextChangeLive = { textState = it },
                     onConfirmText = { confirmed = true },
-                    onCycleTextCase = {},
                     onOpenFontLibrary = {},
                     onUpdateTextLayer = {},
                     isCompactImeMode = compactImeMode
@@ -202,47 +228,41 @@ class ComposeRegressionTest {
     fun editorScreenTopControlsLocksFloatingCanvasButtonsAndContextBarsWork() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         vm.createNewProject()
-        var directPhotoPickCount = 0
 
         composeRule.setContent {
             PixelForgeTheme {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = { directPhotoPickCount++ },
                     onOpenFontLibrary = {}
                 )
             }
         }
 
         composeRule.waitForIdle()
-        // Unselected main screen: Photo, Text+, and Draw are present in down side
-        composeRule.onNodeWithTag("bottom_tool_photo").assertIsDisplayed()
+        // Unselected main screen: Text+ and Draw are present in down side; Photo import is removed
+        composeRule.onNodeWithTag("bottom_tool_photo").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_text_plus").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_shapes").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_draw").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_rotate").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("bottom_tool_photo").performClick()
-        assertEquals(1, directPhotoPickCount)
-
-        // Layers button is floating in the canvas corner; top bar Row 2 exposes Crop without Corner Pin, Zoom button, 3D, or pager dot
+        // Layers button is floating in the canvas corner; top Add/Zoom/3D/Corner Pin controls stay absent
         composeRule.onNodeWithTag("top_zoom_button").assertDoesNotExist()
         composeRule.onNodeWithTag("top_layers_button").assertIsDisplayed()
         composeRule.onNodeWithTag("top_pager_dot_1").assertDoesNotExist()
         composeRule.onNodeWithTag("horizontal_layer_strip").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("top_add_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_add_button").assertDoesNotExist()
         composeRule.onNodeWithTag("share_project_button").assertDoesNotExist()
         composeRule.onNodeWithTag("top_delete_button").assertDoesNotExist()
         composeRule.onNodeWithTag("top_lock_stretch_button").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_corner_pin").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_3d").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_crop").assertIsDisplayed()
-        assertFalse(vm.transformLocks.value.stretchLocked)
         assertFalse(vm.transformLocks.value.zoomLocked)
 
-        // Enter Text mode -> Edit button removed, Font is first tab, text tools shown, main workspace tools hidden
+        // Enter Text mode -> Font, Color, Outline, Texture shown; Format, Spacing, Stretch, Photo hidden
         composeRule.onNodeWithTag("bottom_tool_text_plus").performClick()
         composeRule.waitForIdle()
 
@@ -250,71 +270,14 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("bottom_tool_edit_text").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_stretch").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_photo").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_shapes").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_draw").assertDoesNotExist()
-    }
-
-    @Test
-    fun pendingPhotoCropOverlayExposesCornersAndSingleEdgesWithoutModeButtons() {
-        val bmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
-        val pending = PendingImportPhoto(
-            uriString = "/tmp/sample.png",
-            displayName = "sample",
-            originalWidth = 200,
-            originalHeight = 200,
-            previewBitmap = bmp
-        )
-        var committedCrop: ImageCropRect? = null
-        var committedShape: ImageCropShape? = null
-        var deleted = false
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                PendingPhotoCropOverlay(
-                    pendingPhoto = pending,
-                    onDelete = { deleted = true },
-                    onDone = { c, s ->
-                        committedCrop = c
-                        committedShape = s
-                    }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        // Old Free/Circle/9:16 preset buttons must be gone
-        composeRule.onNodeWithTag("import_crop_mode_free").assertDoesNotExist()
-        composeRule.onNodeWithTag("import_crop_mode_circle").assertDoesNotExist()
-        composeRule.onNodeWithTag("import_crop_mode_9_16").assertDoesNotExist()
-
-        // 4 corner zoom pins + 4 single-edge crop handles exist
-        composeRule.onNodeWithTag("import_crop_corner_tl").assertExists()
-        composeRule.onNodeWithTag("import_crop_corner_tr").assertExists()
-        composeRule.onNodeWithTag("import_crop_corner_bl").assertExists()
-        composeRule.onNodeWithTag("import_crop_corner_br").assertExists()
-        composeRule.onNodeWithTag("import_crop_edge_top").assertExists()
-        composeRule.onNodeWithTag("import_crop_edge_bottom").assertExists()
-        composeRule.onNodeWithTag("import_crop_edge_left").assertExists()
-        composeRule.onNodeWithTag("import_crop_edge_right").assertExists()
-
-        // Dragging only the right edge leftwards crops ONLY the right edge
-        composeRule.onNodeWithTag("import_crop_edge_right").performTouchInput {
-            down(center)
-            moveBy(androidx.compose.ui.geometry.Offset(-60f, 0f))
-            up()
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("import_crop_done_button").performClick()
-        assertEquals(ImageCropShape.RECTANGLE, committedShape)
-        assertEquals(0f, committedCrop?.left ?: -1f, 0.01f)
-        assertTrue((committedCrop?.right ?: 1f) < 0.99f)
-
-        composeRule.onNodeWithTag("import_crop_delete_button").performClick()
-        assertTrue(deleted)
-        bmp.recycle()
     }
 
     @Test
@@ -327,7 +290,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -432,7 +394,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -460,44 +421,6 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun pendingPhotoCropCornerDotsResizeCropFrameInsteadOfZooming() {
-        val bmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
-        val pending = PendingImportPhoto(
-            uriString = "/tmp/sample_corner.png",
-            displayName = "sample_corner",
-            originalWidth = 200,
-            originalHeight = 200,
-            previewBitmap = bmp
-        )
-        var committedCrop: ImageCropRect? = null
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                PendingPhotoCropOverlay(
-                    pendingPhoto = pending,
-                    onDelete = {},
-                    onDone = { c, _ -> committedCrop = c }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("import_crop_corner_br").performTouchInput {
-            down(center)
-            moveBy(Offset(-60f, -60f))
-            up()
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("import_crop_done_button").performClick()
-        assertEquals(0f, committedCrop?.left ?: -1f, 0.01f)
-        assertEquals(0f, committedCrop?.top ?: -1f, 0.01f)
-        assertTrue("BR corner drag inward must crop right edge (< 0.95)", (committedCrop?.right ?: 1f) < 0.95f)
-        assertTrue("BR corner drag inward must crop bottom edge (< 0.95)", (committedCrop?.bottom ?: 1f) < 0.95f)
-        bmp.recycle()
-    }
-
-    @Test
     fun tappingEmptyBackgroundOrCanvasClosesNonCornerPinTabsWhileChromeTapsDoNot() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         vm.createNewProject()
@@ -510,7 +433,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -556,7 +478,7 @@ class ComposeRegressionTest {
         composeRule.waitForIdle()
         assertEquals(ToolDrawerTab.NONE, vm.activeToolDrawer.value)
         assertEquals(null, vm.document.value.selectedLayerId)
-        composeRule.onNodeWithTag("bottom_tool_photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_photo").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_text_plus").assertIsDisplayed()
         val updated = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
         assertEquals(0xFFFF4D4FL, updated.colorArgb)
@@ -575,7 +497,6 @@ class ComposeRegressionTest {
                     EditorScreen(
                         viewModel = vm,
                         onNavigateBack = {},
-                        onPickPhotosDirect = {},
                         onOpenFontLibrary = {}
                     )
                 }
@@ -587,7 +508,7 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_remove").assertDoesNotExist()
 
-        // Text mode has 6 bottom tools -> fits in single 2x4 (8-slot) page without pagination
+        // Text mode has 4 bottom tools -> fits in single 2x4 (8-slot) page without pagination
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_pager_dot_1").assertDoesNotExist()
@@ -603,7 +524,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onPickFillMediaDirect = {},
                     onOpenFontLibrary = {}
                 )
@@ -684,7 +604,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -751,7 +670,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -786,7 +704,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -821,7 +738,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -860,7 +776,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -949,7 +864,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -972,7 +886,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1064,7 +977,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1201,7 +1113,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1214,13 +1125,14 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("top_tool_3d").assertDoesNotExist()
         composeRule.onNodeWithTag("three_d_floating_panel").assertDoesNotExist()
 
-        // Text options show all 6 tools (Font, Color, Format, Outline, Spacing, Texture) in 2x4 (8-slot) dock on page 1
+        // Text options show all 4 remaining tools (Font, Color, Outline, Texture) without Format/Spacing/Stretch
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_spacing").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_stretch").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_line_spacing").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_position").assertDoesNotExist()
     }
@@ -1247,7 +1159,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1323,7 +1234,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1529,7 +1439,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1558,52 +1467,6 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun topBarAddButtonIsFirstAndShowsStackedTextAndImageOptions() {
-        val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
-        vm.createNewProject()
-        var photoPickedCount = 0
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                EditorScreen(
-                    viewModel = vm,
-                    onNavigateBack = {},
-                    onPickPhotosDirect = { photoPickedCount++ },
-                    onOpenFontLibrary = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        val addNode = composeRule.onNodeWithTag("top_add_button").assertIsDisplayed().fetchSemanticsNode()
-        val undoNode = composeRule.onNodeWithTag("undo_button").assertIsDisplayed().fetchSemanticsNode()
-        assertTrue(
-            "Add button (${addNode.positionInRoot.x}) must appear before Undo (${undoNode.positionInRoot.x})",
-            addNode.positionInRoot.x < undoNode.positionInRoot.x
-        )
-
-        composeRule.onNodeWithTag("top_add_button").performClick()
-        composeRule.waitForIdle()
-
-        val textOption = composeRule.onNodeWithTag("top_add_text_option").assertIsDisplayed().fetchSemanticsNode()
-        val imageOption = composeRule.onNodeWithTag("top_add_image_option").assertIsDisplayed().fetchSemanticsNode()
-        assertTrue(
-            "Text option must be stacked vertically above Image option",
-            textOption.positionInRoot.y + textOption.size.height <= imageOption.positionInRoot.y + 2f
-        )
-
-        composeRule.onNodeWithTag("top_add_image_option").performClick()
-        composeRule.waitForIdle()
-        assertEquals(1, photoPickedCount)
-
-        composeRule.onNodeWithTag("top_add_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_add_text_option").performClick()
-        composeRule.waitForIdle()
-        assertTrue(vm.isInlineTextEditing.value)
-    }
-
-    @Test
     fun outlineTabDisplaysThreeModeCardsAndStagesAndAppliesOutlineBackgroundAnd3D() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         vm.createNewProject()
@@ -1615,7 +1478,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1690,7 +1552,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1787,12 +1648,7 @@ class ComposeRegressionTest {
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
         val textId = vm.addTextLayer("TEXTURE")!!
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-        val photoId = vm.document.value.layers.first { it is ImageLayer }.id
+        val photoId = insertTestImageLayer(vm, imgFile, 120, 120)
 
         var pickTextureInvoked = 0
         composeRule.setContent {
@@ -1800,7 +1656,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onPickFillMediaDirect = { pickTextureInvoked++ },
                     onOpenFontLibrary = {}
                 )
@@ -1898,12 +1753,7 @@ class ComposeRegressionTest {
 
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-        val photoId = vm.document.value.layers.first { it is ImageLayer }.id
+        val photoId = insertTestImageLayer(vm, imgFile, 160, 160)
         // Zoom photo full-screen and lock it via layer drawer toggle
         vm.setSelectedLayerScale(6f)
         vm.endTransformTransaction()
@@ -1914,7 +1764,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -1927,9 +1776,9 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
 
-        // Locked full-screen layer must NOT intercept the tap; selection must clear so Photo & Text+ appear
+        // Locked full-screen layer must NOT intercept the tap; selection must clear so Text+ & Draw appear
         assertEquals(null, vm.document.value.selectedLayerId)
-        composeRule.onNodeWithTag("bottom_tool_photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_photo").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_text_plus").assertIsDisplayed()
 
         // Tapping canvas again via direct layer tap API on locked layer must also keep it unselected
@@ -1940,7 +1789,7 @@ class ComposeRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun outlinePreservesToggleStateAndLocksSelectionBoundsWhileFormatFlipVWorksAndBottomDockLoops() {
+    fun outlinePreservesToggleStateAndLocksSelectionBoundsWhileRemovedBottomTabsStayAbsent() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
@@ -1951,7 +1800,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2028,20 +1876,16 @@ class ComposeRegressionTest {
         assertEquals("Selection box width must not grow when Outline/BG/3D increase", initialW, effectW, 1.5f)
         assertEquals("Selection box height must not grow when Outline/BG/3D increase", initialH, effectH, 1.5f)
 
-        // 4. Format and Position tools stay absent; top Position tab is removed
-        composeRule.onNodeWithTag("bottom_tool_format").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("format_flip_v_button").assertDoesNotExist()
+        // 4. Format, Spacing, Stretch, and Position tabs stay completely absent
+        composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_stretch").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
-        composeRule.runOnUiThread { vm.closeToolDrawer() }
-        composeRule.waitForIdle()
 
-        // 5. Bottom dock shows Text tools in a 2x4 (8-slot) layout on Page 1
+        // 5. Bottom dock shows active Text tools in a 2x4 (8-slot) layout on Page 1
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_spacing").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_position").assertDoesNotExist()
     }
@@ -2059,19 +1903,13 @@ class ComposeRegressionTest {
 
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-        val photoId = vm.document.value.layers.first { it is ImageLayer }.id
+        val photoId = insertTestImageLayer(vm, imgFile, 100, 100)
 
         composeRule.setContent {
             PixelForgeTheme {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2126,7 +1964,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2256,7 +2093,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2295,7 +2131,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2312,7 +2147,7 @@ class ComposeRegressionTest {
 
         // Attempt extreme vertical drag on layer -> object must stay strictly inside middle canvas and out of top/bottom tabs
         composeRule.runOnUiThread {
-            vm.transformLayerTransient(textId, 0f, -5f, 1f, 0f, 1f, 1f)
+            vm.transformLayerTransient(textId, 0f, -5f, 1f, 0f)
             vm.endTransformTransaction()
         }
         composeRule.waitForIdle()
@@ -2320,7 +2155,7 @@ class ComposeRegressionTest {
         assertTrue("Object at top limit (${hitTopBounds.top}) must stay out of top bar (${topBounds.bottom})", hitTopBounds.top >= topBounds.bottom - 4.dp)
 
         composeRule.runOnUiThread {
-            vm.transformLayerTransient(textId, 0f, 10f, 1f, 0f, 1f, 1f)
+            vm.transformLayerTransient(textId, 0f, 10f, 1f, 0f)
             vm.endTransformTransaction()
         }
         composeRule.waitForIdle()
@@ -2397,7 +2232,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2470,7 +2304,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2630,7 +2463,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2639,26 +2471,17 @@ class ComposeRegressionTest {
 
         assertTrue(StudioViewModel.findLayerRecursive(vm.document.value.layers, groupId) is GroupLayer)
 
-        // All 6 Text bottom tools + Top Crop must appear for Pure-Text Group; Position is removed
+        // All 4 active Text bottom tools + Top Crop must appear for Pure-Text Group; Format/Spacing/Position removed
         composeRule.onNodeWithTag("top_tool_crop").assertIsDisplayed()
         composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_spacing").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
 
-        // Open Format -> toggle Bold & apply UPPERCASE -> applies to BOTH text layers inside group
-        composeRule.onNodeWithTag("bottom_tool_format").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("format_tool_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("format_bold_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("format_case_uppercase").performClick()
-        composeRule.waitForIdle()
-
-        // Apply Color, Font, Spacing, and Outline via ViewModel (backed by UI panel actions)
+        // Apply Font, Color, and Outline via ViewModel (backed by UI panel actions)
         val groupCustomFont = java.io.File(context.cacheDir, "GroupAltFont_${System.nanoTime()}.ttf").apply {
             writeBytes(buildMinimalTestTtfBytes())
         }
@@ -2670,7 +2493,6 @@ class ComposeRegressionTest {
         composeRule.runOnUiThread {
             vm.applyFontGloballyAndToSelection(altFontId)
             vm.applyColorToSelectedLayer(0xFFFF3355L)
-            vm.updateSelectedTextLayer { it.copy(letterSpacing = 0.25f) }
             vm.openOutlineEffectDetail(groupId, LayerAccentMode.OUTLINE) { base, _ -> base }
             vm.updateOutlineDraft(groupId) { it.copy(outlineWidth = 8f, accentColorArgb = 0xFF112233L) }
             vm.applyOutlineDraftEffect(groupId, LayerAccentMode.OUTLINE)
@@ -2681,15 +2503,13 @@ class ComposeRegressionTest {
         val children = group.children.filterIsInstance<TextLayer>()
         assertEquals(2, children.size)
         children.forEach { child ->
-            assertTrue("All text children in group must become Bold", child.isBold)
             assertEquals("All text children in group must adopt font", altFontId, child.fontId)
             assertEquals("All text children in group must adopt color", 0xFFFF3355L, child.colorArgb)
-            assertEquals("All text children in group must adopt letterSpacing", 0.25f, child.letterSpacing, 0.001f)
             assertTrue("All text children in group must activate Outline effect", child.effectStyle.accent.isEffectActive(LayerAccentMode.OUTLINE))
             assertEquals("All text children in group must receive outline width", 8f, child.effectStyle.accent.outlineWidth, 0.01f)
         }
-        assertEquals("ONE", children[0].text)
-        assertEquals("TWO", children[1].text)
+        assertEquals("one", children[0].text)
+        assertEquals("two", children[1].text)
         groupCustomFont.delete()
     }
 
@@ -2727,12 +2547,7 @@ class ComposeRegressionTest {
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
         val textId = vm.addTextLayer("CAPTION")!!
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-        val photoId = vm.document.value.layers.first { it is ImageLayer }.id
+        val photoId = insertTestImageLayer(vm, imgFile, 100, 100)
         composeRule.runOnUiThread {
             vm.mergeLayersToGroup(setOf(textId, photoId))
         }
@@ -2743,14 +2558,13 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
         }
         composeRule.waitForIdle()
 
-        // Mixed group acts as Photo mode: Color, Texture, Outline shown; Adjust/Font/Format/Spacing hidden
+        // Mixed group acts as Photo mode: Color, Texture, Outline shown; Adjust/Font/Format/Spacing/Stretch hidden
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
@@ -2758,119 +2572,12 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("bottom_tool_font").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_stretch").assertDoesNotExist()
 
         // Open Color -> group stays selected cleanly
         composeRule.onNodeWithTag("bottom_tool_color").performClick()
         composeRule.waitForIdle()
         assertEquals("Group must stay selected in Color mode", groupId, vm.document.value.selectedLayerId)
-        imgFile.delete()
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun stretchToolAppearsForTextAndPhotoAndStretchesFromAnchoredOppositeEdge() {
-        val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val imgFile = java.io.File(ctx.cacheDir, "stretch_photo_${System.nanoTime()}.png")
-        Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888).also { bmp ->
-            bmp.eraseColor(android.graphics.Color.MAGENTA)
-            java.io.FileOutputStream(imgFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bmp.recycle()
-        }
-
-        val vm = StudioViewModel(ctx)
-        vm.createNewProject()
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                EditorScreen(
-                    viewModel = vm,
-                    onNavigateBack = {},
-                    onPickPhotosDirect = {},
-                    onOpenFontLibrary = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        // Empty canvas dock must NOT show Stretch
-        composeRule.onNodeWithTag("bottom_tool_stretch").assertDoesNotExist()
-
-        // Add Text layer -> bottom dock exposes Stretch; opening it mounts StretchToolPanel + StretchHandlesOverlay
-        val textId = vm.addTextLayer("STRETCH")!!
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("bottom_tool_stretch").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        assertEquals(ToolDrawerTab.STRETCH, vm.activeToolDrawer.value)
-        composeRule.onNodeWithTag("stretch_tool_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_undo_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_redo_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_reset_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_width_slider").assertDoesNotExist()
-        composeRule.onNodeWithTag("stretch_height_slider").assertDoesNotExist()
-        composeRule.onNodeWithTag("stretch_done_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("stretch_handles_overlay_$textId").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_edge_right").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_corner_br").assertIsDisplayed()
-
-        // Asymmetric anchor stretch math keeps opposite edge strictly stationary while expanding dragged edge
-        val boxWpx = 200f
-        val boxHpx = 100f
-        val canvasWpx = 1000f
-        val canvasHpx = 1000f
-        val anchorOffX = 30f
-        val beforeLeftCenter = -boxWpx * 0.5f + anchorOffX
-        val textBeforeStretch = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId)!!
-            .withBaseTransform(offsetXNorm = 0f, offsetYNorm = 0f, scale = 1f, rotationDeg = 0f, stretchX = 1f, stretchY = 1f)
-        val stretchRes = StudioViewModel.computeAnchoredStretchTransform(
-            layer = textBeforeStretch,
-            signX = 1f,
-            signY = 0f,
-            screenLocalDeltaX = 100f,
-            screenLocalDeltaY = 0f,
-            boxWpx = boxWpx,
-            boxHpx = boxHpx,
-            canvasWpx = canvasWpx,
-            canvasHpx = canvasHpx,
-            anchorOffsetLocalX = anchorOffX,
-            anchorOffsetLocalY = 0f
-        )
-        assertTrue("Dragging right handle must increase stretchX", stretchRes.stretchX > 1.3f)
-        assertEquals(1f, stretchRes.stretchY, 0.001f)
-        // Verify left edge stays pinned in canvas space: offsetXNorm * canvasWpx + (anchorOffX - boxWpx/2) * stretchX == beforeLeftCenter
-        val afterLeftCenter = stretchRes.offsetXNorm * canvasWpx + (anchorOffX - boxWpx * 0.5f) * stretchRes.stretchX
-        assertEquals("Opposite edge must stay stationary during edge stretch", beforeLeftCenter, afterLeftCenter, 0.25f)
-
-        composeRule.runOnUiThread {
-            vm.updateSelectedLayerStretchTransient(stretchX = 1.6f, stretchY = 0.75f)
-        }
-        composeRule.waitForIdle()
-        var textLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
-        assertEquals(1.6f, textLayer.stretchX, 0.01f)
-        assertEquals(0.75f, textLayer.stretchY, 0.01f)
-
-        composeRule.onNodeWithTag("stretch_reset_button").performClick()
-        composeRule.waitForIdle()
-        textLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
-        assertEquals(1f, textLayer.stretchX, 0.001f)
-        assertEquals(1f, textLayer.stretchY, 0.001f)
-
-        // Photo layer also exposes Stretch in its bottom dock
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-        val photoId = vm.document.value.layers.first { it is ImageLayer }.id
-        composeRule.runOnUiThread {
-            vm.closeToolDrawer()
-            vm.selectLayer(photoId)
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("bottom_tool_stretch").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("stretch_tool_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("stretch_handles_overlay_$photoId").assertIsDisplayed()
-
         imgFile.delete()
     }
 
@@ -2910,7 +2617,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -2960,7 +2666,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -3003,7 +2708,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -3021,7 +2725,7 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun layersDrawerPlacesDuplicateAndFlipHNextToHideLockDeleteAtSameButtonSize() {
+    fun layersDrawerPlacesDuplicateNextToHideLockDeleteWithoutFlipHAtSameButtonSize() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
@@ -3032,7 +2736,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -3049,9 +2752,9 @@ class ComposeRegressionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("layers_side_drawer").assertIsDisplayed()
 
-        // All 5 action buttons render side-by-side in order: Duplicate, Flip H, Hide, Lock, Delete
+        // All 4 action buttons render side-by-side in order: Duplicate, Hide, Lock, Delete; Flip H is absent
         val dupBounds = composeRule.onNodeWithTag("drawer_duplicate_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
-        val flipHBounds = composeRule.onNodeWithTag("drawer_flip_h_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        composeRule.onNodeWithTag("drawer_flip_h_$textId", useUnmergedTree = true).assertDoesNotExist()
         val hideBounds = composeRule.onNodeWithTag("drawer_hide_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
         val lockBounds = composeRule.onNodeWithTag("drawer_lock_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
         val deleteBounds = composeRule.onNodeWithTag("drawer_delete_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
@@ -3061,19 +2764,12 @@ class ComposeRegressionTest {
         assertEquals("Hide button must retain its original 30.dp width", 30f, hideW, 1.5f)
         assertEquals("Hide button must retain its original 30.dp height", 30f, hideH, 1.5f)
         assertEquals("Duplicate button must match Hide button width", hideW, (dupBounds.right - dupBounds.left).value, 1.0f)
-        assertEquals("Flip H button must match Hide button width", hideW, (flipHBounds.right - flipHBounds.left).value, 1.0f)
         assertEquals("Lock button must match Hide button width", hideW, (lockBounds.right - lockBounds.left).value, 1.0f)
         assertEquals("Delete button must match Hide button width", hideW, (deleteBounds.right - deleteBounds.left).value, 1.0f)
 
-        assertTrue("Duplicate must sit to the left of Flip H", dupBounds.right <= flipHBounds.left + 0.5.dp)
-        assertTrue("Flip H must sit to the left of Hide", flipHBounds.right <= hideBounds.left + 0.5.dp)
+        assertTrue("Duplicate must sit to the left of Hide", dupBounds.right <= hideBounds.left + 0.5.dp)
         assertTrue("Hide must sit to the left of Lock", hideBounds.right <= lockBounds.left + 0.5.dp)
         assertTrue("Lock must sit to the left of Delete", lockBounds.right <= deleteBounds.left + 0.5.dp)
-
-        // Tapping Flip H in layer row flips layer horizontally
-        composeRule.onNodeWithTag("drawer_flip_h_$textId", useUnmergedTree = true).performClick()
-        composeRule.waitForIdle()
-        assertTrue((StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer).flipHorizontal)
 
         // Tapping Duplicate in layer row duplicates the layer cleanly
         composeRule.onNodeWithTag("drawer_duplicate_$textId", useUnmergedTree = true).performClick()
@@ -3099,7 +2795,7 @@ class ComposeRegressionTest {
             vm.transformLayerTransient(idA, -0.26f, -0.36f, 1f, 0f)
             idB = vm.addTextLayer("OBJ B")!!
             vm.transformLayerTransient(idB, 0.26f, -0.36f, 1f, 0f)
-            vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
+            idImg = insertTestImageLayer(vm, imgFile, 80, 80)
         }
 
         composeRule.setContent {
@@ -3107,19 +2803,12 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
         }
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            val img = vm.document.value.layers.firstOrNull { it is ImageLayer } as? ImageLayer
-            img != null && vm.imageBitmaps.value.containsKey(img.uriString)
-        }
         composeRule.waitForIdle()
         composeRule.runOnUiThread {
-            idImg = vm.document.value.layers.first { it is ImageLayer }.id
             vm.transformLayerTransient(idImg, 0f, -0.36f, 0.28f, 0f)
             vm.selectLayer(null)
         }
@@ -3182,7 +2871,6 @@ class ComposeRegressionTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }

@@ -148,58 +148,6 @@ enum class HorizontalAlignOption(val label: String) {
 }
 
 @Serializable
-enum class TextCaseMode {
-    LOWERCASE,
-    UPPERCASE,
-    TITLE_CASE;
-
-    fun next(): TextCaseMode = when (this) {
-        LOWERCASE -> UPPERCASE
-        UPPERCASE -> TITLE_CASE
-        TITLE_CASE -> LOWERCASE
-    }
-}
-
-object TextCaseTransformer {
-    fun apply(text: String, mode: TextCaseMode): String {
-        return when (mode) {
-            TextCaseMode.LOWERCASE -> text.lowercase()
-            TextCaseMode.UPPERCASE -> text.uppercase()
-            TextCaseMode.TITLE_CASE -> toTitleCaseWords(text)
-        }
-    }
-
-    private fun toTitleCaseWords(input: String): String {
-        if (input.isEmpty()) return input
-        val sb = StringBuilder(input.length)
-        var capitalizeNext = true
-        var i = 0
-        while (i < input.length) {
-            val cp = input.codePointAt(i)
-            val charCount = Character.charCount(cp)
-            if (Character.isLetter(cp)) {
-                val mapped = if (capitalizeNext) {
-                    Character.toTitleCase(cp)
-                } else {
-                    Character.toLowerCase(cp)
-                }
-                sb.appendCodePoint(mapped)
-                capitalizeNext = false
-            } else {
-                sb.appendCodePoint(cp)
-                if (Character.isWhitespace(cp) || cp == '-'.code || cp == '/'.code || cp == '_'.code) {
-                    capitalizeNext = true
-                } else if (!Character.isDigit(cp) && cp != '\''.code && cp != '\u2019'.code) {
-                    capitalizeNext = true
-                }
-            }
-            i += charCount
-        }
-        return sb.toString()
-    }
-}
-
-@Serializable
 data class HslTargetAdjustment(
     val targetHueDeg: Float,
     val hueShiftDeg: Float = 0f,
@@ -674,8 +622,6 @@ sealed interface EditorLayer {
     val offsetXNorm: Float
     val offsetYNorm: Float
     val scale: Float
-    val stretchX: Float
-    val stretchY: Float
     val flipHorizontal: Boolean
     val flipVertical: Boolean
     val rotationDeg: Float
@@ -700,8 +646,6 @@ sealed interface EditorLayer {
         offsetXNorm: Float = this.offsetXNorm,
         offsetYNorm: Float = this.offsetYNorm,
         scale: Float = this.scale,
-        stretchX: Float = this.stretchX,
-        stretchY: Float = this.stretchY,
         flipHorizontal: Boolean = this.flipHorizontal,
         flipVertical: Boolean = this.flipVertical,
         rotationDeg: Float = this.rotationDeg,
@@ -752,8 +696,6 @@ data class ImageLayer(
     override val offsetXNorm: Float = 0f,
     override val offsetYNorm: Float = 0f,
     override val scale: Float = 1f,
-    override val stretchX: Float = 1f,
-    override val stretchY: Float = 1f,
     override val flipHorizontal: Boolean = false,
     override val flipVertical: Boolean = false,
     override val rotationDeg: Float = 0f,
@@ -775,8 +717,6 @@ data class ImageLayer(
         offsetXNorm: Float,
         offsetYNorm: Float,
         scale: Float,
-        stretchX: Float,
-        stretchY: Float,
         flipHorizontal: Boolean,
         flipVertical: Boolean,
         rotationDeg: Float,
@@ -787,8 +727,6 @@ data class ImageLayer(
         offsetXNorm = offsetXNorm,
         offsetYNorm = offsetYNorm,
         scale = scale,
-        stretchX = stretchX,
-        stretchY = stretchY,
         flipHorizontal = flipHorizontal,
         flipVertical = flipVertical,
         rotationDeg = rotationDeg,
@@ -840,18 +778,12 @@ data class TextLayer(
     val glowColorArgb: Long = 0xFFFDFF57,
     val glowSpread: Float = 26f,
     val glowSize: Float = 20f,
-    val letterSpacing: Float = 0f,
-    val wordSpacing: Float = 0f,
-    val spacingEnabled: Boolean = true,
     val lineSpacingMultiplier: Float = 1.0f,
     val align: TextAlignOption = TextAlignOption.CENTER,
-    val explicitAlign: TextAlignOption? = null,
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val isUnderline: Boolean = false,
     val isStrikethrough: Boolean = false,
-    val textCaseMode: TextCaseMode? = null,
-    val preCaseText: String? = null,
     val bgPillEnabled: Boolean = false,
     val bgPillColorArgb: Long = 0xAA161B26,
     val wrapWidthNorm: Float? = null,
@@ -860,8 +792,6 @@ data class TextLayer(
     override val offsetXNorm: Float = 0f,
     override val offsetYNorm: Float = 0f,
     override val scale: Float = 1f,
-    override val stretchX: Float = 1f,
-    override val stretchY: Float = 1f,
     override val flipHorizontal: Boolean = false,
     override val flipVertical: Boolean = false,
     override val rotationDeg: Float = 0f,
@@ -878,12 +808,6 @@ data class TextLayer(
     override val fitSnapshot: CanvasFitSnapshot? = null,
     override val eraseMaskUri: String? = null
 ) : EditorLayer {
-    val effectiveLetterSpacing: Float
-        get() = if (spacingEnabled) letterSpacing else 0f
-
-    val effectiveWordSpacing: Float
-        get() = if (spacingEnabled) wordSpacing else 0f
-
     override val effectStyle: LayerEffectStyle
         get() = LayerEffectStyle(
             strokeColorArgb = strokeColorArgb,
@@ -900,8 +824,6 @@ data class TextLayer(
         offsetXNorm: Float,
         offsetYNorm: Float,
         scale: Float,
-        stretchX: Float,
-        stretchY: Float,
         flipHorizontal: Boolean,
         flipVertical: Boolean,
         rotationDeg: Float,
@@ -912,8 +834,6 @@ data class TextLayer(
         offsetXNorm = offsetXNorm,
         offsetYNorm = offsetYNorm,
         scale = scale,
-        stretchX = stretchX,
-        stretchY = stretchY,
         flipHorizontal = flipHorizontal,
         flipVertical = flipVertical,
         rotationDeg = rotationDeg,
@@ -973,8 +893,6 @@ data class GroupLayer(
     override val offsetXNorm: Float = 0f,
     override val offsetYNorm: Float = 0f,
     override val scale: Float = 1f,
-    override val stretchX: Float = 1f,
-    override val stretchY: Float = 1f,
     override val flipHorizontal: Boolean = false,
     override val flipVertical: Boolean = false,
     override val rotationDeg: Float = 0f,
@@ -996,8 +914,6 @@ data class GroupLayer(
         offsetXNorm: Float,
         offsetYNorm: Float,
         scale: Float,
-        stretchX: Float,
-        stretchY: Float,
         flipHorizontal: Boolean,
         flipVertical: Boolean,
         rotationDeg: Float,
@@ -1008,8 +924,6 @@ data class GroupLayer(
         offsetXNorm = offsetXNorm,
         offsetYNorm = offsetYNorm,
         scale = scale,
-        stretchX = stretchX,
-        stretchY = stretchY,
         flipHorizontal = flipHorizontal,
         flipVertical = flipVertical,
         rotationDeg = rotationDeg,

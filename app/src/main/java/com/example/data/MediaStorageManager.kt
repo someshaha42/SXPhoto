@@ -316,8 +316,8 @@ class MediaStorageManager(private val context: Context) {
         canvas.translate(cx, cy)
         canvas.rotate(layer.rotationDeg)
         canvas.scale(
-            layer.scale * layer.stretchX * if (layer.flipHorizontal) -1f else 1f,
-            layer.scale * layer.stretchY * if (layer.flipVertical) -1f else 1f
+            layer.scale * if (layer.flipHorizontal) -1f else 1f,
+            layer.scale * if (layer.flipVertical) -1f else 1f
         )
 
         when (layer) {
@@ -551,8 +551,8 @@ class MediaStorageManager(private val context: Context) {
                         enhanceUpscaledBitmapFor5K(
                             source = rawBmp,
                             cropNorm = cropNormInit,
-                            targetDrawW = drawW * cumulativeScale * layer.stretchX,
-                            targetDrawH = drawH * cumulativeScale * layer.stretchY,
+                            targetDrawW = drawW * cumulativeScale,
+                            targetDrawH = drawH * cumulativeScale,
                             userSharpness = layer.adjustments.sharpness
                         )
                     } else null

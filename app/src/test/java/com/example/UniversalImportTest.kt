@@ -178,9 +178,6 @@ class UniversalImportTest {
                         state = state,
                         onSelectTab = { vm.selectUniversalImportTab(it) },
                         onSelectSortOrder = { vm.setUniversalImportSortOrder(it) },
-                        onNavigateDirectory = { vm.navigateToUniversalDirectory(it) },
-                        onNavigateBreadcrumb = { vm.navigateToUniversalBreadcrumb(it) },
-                        onNavigateUpDirectory = { vm.navigateUpUniversalDirectory() },
                         onImportItem = { vm.importUniversalItem(it) },
                         onToggleSelection = { vm.toggleUniversalSelection(it) },
                         onSelectAllVisible = { vm.selectAllUniversalItems(it) },
@@ -196,7 +193,7 @@ class UniversalImportTest {
             }
             composeRule.waitForIdle()
 
-            // Tabs: ZIP, Text, File (No "ONNX" or "All" tab)
+            // Tabs: ZIP, Text (No "ONNX", "File", or "All" tab)
             composeRule.onNodeWithTag("universal_import_tab_zip")
                 .assertIsDisplayed()
                 .assertTextEquals("ZIP")
@@ -206,8 +203,7 @@ class UniversalImportTest {
             composeRule.onNodeWithTag("universal_import_tab_onnx")
                 .assertDoesNotExist()
             composeRule.onNodeWithTag("universal_import_tab_file")
-                .assertIsDisplayed()
-                .assertTextEquals("File")
+                .assertDoesNotExist()
             composeRule.onAllNodesWithText("All").assertCountEquals(0)
 
             // Top folder icon directly triggers Google system multi-file picker callback
@@ -260,60 +256,6 @@ class UniversalImportTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("universal_import_multi_select_bar").assertIsDisplayed()
             composeRule.onNodeWithTag("universal_import_selected_button").assertIsDisplayed()
-        } finally {
-            sandboxRoot.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun fileTabFiltersRecursivelyShowsRelevantParentFoldersAndHidesUnrelatedMedia() {
-        val sandboxRoot = createTempSandbox("recursive_file_tab")
-        try {
-            val packsDir = File(sandboxRoot, "Packs/Bundles").apply { mkdirs() }
-            File(packsDir, "bundle.zip").writeZipEntries(mapOf("a.ttf" to buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))))
-            File(packsDir, "ignored.onnx").writeBytes(ByteArray(64))
-            File(packsDir, "vacation.jpg").writeBytes(ByteArray(64))
-
-            val dcimCamera = File(sandboxRoot, "DCIM/Camera").apply { mkdirs() }
-            File(dcimCamera, "selfie.jpg").writeBytes(ByteArray(64))
-
-            val music = File(sandboxRoot, "Music").apply { mkdirs() }
-            File(music, "track.mp3").writeBytes(ByteArray(64))
-
-            val fontsSub = File(sandboxRoot, "Fonts/Serif").apply { mkdirs() }
-            File(fontsSub, "Classic.ttf").writeBytes(buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap")))
-
-            val legacyOnly = File(sandboxRoot, "LegacyOnly").apply { mkdirs() }
-            File(legacyOnly, "OldFont.otf").writeBytes(buildMinimalOtfBytes())
-            File(legacyOnly, "OldPack.rar").writeBytes(ByteArray(16))
-            File(legacyOnly, "OnlyModel.onnx").writeBytes(ByteArray(32))
-
-            File(sandboxRoot, "EmptyFolder").mkdirs()
-
-            val browser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
-
-            // ALL context: exposes sandboxRoot -> Fonts & Packs, hides DCIM/Music/LegacyOnly/EmptyFolder
-            val rootAll = browser.listFileDirectory(null, emptyList(), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertEquals(1, rootAll.directories.size)
-            val topDir = rootAll.directories.first()
-
-            val insideRoot = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Fonts", "Packs"), insideRoot.directories.map { it.name })
-            assertTrue(insideRoot.files.isEmpty())
-
-            // Navigate Packs -> Bundles -> bundle.zip (.onnx and .jpg hidden)
-            val packsNode = insideRoot.directories.first { it.name == "Packs" }
-            val insidePacks = browser.listFileDirectory(packsNode, listOf(topDir, packsNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Bundles"), insidePacks.directories.map { it.name })
-
-            val bundlesNode = insidePacks.directories.first()
-            val insideBundles = browser.listFileDirectory(bundlesNode, listOf(topDir, packsNode, bundlesNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertTrue(insideBundles.directories.isEmpty())
-            assertEquals(listOf("bundle.zip"), insideBundles.files.map { it.displayName })
-
-            // Context awareness: FONTS_ONLY exposes Fonts and Packs (zip/ttf), hides LegacyOnly (otf/rar/onnx)
-            val fontsOnlyLevel = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.FONTS_ONLY, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Fonts", "Packs"), fontsOnlyLevel.directories.map { it.name })
         } finally {
             sandboxRoot.deleteRecursively()
         }
@@ -621,8 +563,7 @@ class UniversalImportTest {
                 snapshot.fonts.map { it.displayName }.sorted()
             )
 
-            // Verify File tab root shows both accessible volumes, skips missingVol, and ViewModel discovery
-            // stays device-wide even after opening and navigating into a single subfolder
+            // Verify ViewModel device-wide discovery skips missingVol and discovers across all accessible volumes
             val vm = StudioViewModel(context as Application).apply {
                 allFilesAccessChecker = { true }
                 universalStorageBrowser = browser
@@ -630,13 +571,6 @@ class UniversalImportTest {
             vm.openUniversalImport(UniversalImportContext.ALL)
             awaitBrowserReady(vm)
 
-            val rootDirs = vm.universalImportState.value.fileListing.directories
-            assertEquals(2, rootDirs.size)
-            val secondaryRootNode = rootDirs.first { it.dirPath == secondaryVol.absolutePath }
-            vm.navigateToUniversalDirectory(secondaryRootNode)
-            awaitBrowserReady(vm)
-
-            // Navigating into secondaryVol in File tab must NOT restrict flat archive/font discovery
             assertEquals(listOf("pack_one.zip"), vm.universalImportState.value.archiveItems.map { it.displayName })
             assertEquals(2, vm.universalImportState.value.fontItems.size)
             assertTrue(deepZip.exists())
@@ -677,13 +611,8 @@ class UniversalImportTest {
             assertEquals(listOf("initial_pack.zip"), vm1.universalImportState.value.archiveItems.map { it.displayName })
             assertEquals(setOf("initial_font.ttf", "unchanged.ttf"), vm1.universalImportState.value.fontItems.map { it.displayName }.toSet())
 
-            // Sort order change and directory navigation must NOT trigger full or incremental scans
+            // Sort order change must NOT trigger full or incremental scans
             vm1.setUniversalImportSortOrder(ArchiveSortOrder.OLD)
-            val rootDirs = vm1.universalImportState.value.fileListing.directories
-            if (rootDirs.isNotEmpty()) {
-                vm1.navigateToUniversalDirectory(rootDirs.first())
-                awaitBrowserReady(vm1)
-            }
             assertEquals(1, browser1.fullScanCount)
             assertEquals(0, browser1.incrementalScanCount)
 

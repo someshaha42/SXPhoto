@@ -228,8 +228,6 @@ class FontRenderEngine(private val context: Context) {
         val isItalic: Boolean,
         val isUnderline: Boolean,
         val isStrikethrough: Boolean,
-        val letterSpacing: Float,
-        val wordSpacing: Float,
         val lineSpacingMultiplier: Float,
         val strokeWidth: Float,
         val bgPillEnabled: Boolean,
@@ -362,8 +360,6 @@ class FontRenderEngine(private val context: Context) {
         val baseTypeface = getTypeface(layer.fontId)
         val layerAlpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
         val safeSize = effectiveFontSizePx.coerceAtLeast(8f)
-        val safeLetterSpacing = layer.effectiveLetterSpacing.coerceIn(-0.08f, 3.0f)
-        val safeWordSpacing = layer.effectiveWordSpacing.coerceAtLeast(-safeSize * 0.15f)
         return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
             // Keep exact custom Typeface untouched so Android never reverts single-weight TTFs back to Roboto!
             this.typeface = baseTypeface
@@ -372,10 +368,6 @@ class FontRenderEngine(private val context: Context) {
             this.isUnderlineText = layer.isUnderline
             this.isStrikeThruText = layer.isStrikethrough
             this.textSize = safeSize
-            this.letterSpacing = safeLetterSpacing
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                this.wordSpacing = safeWordSpacing
-            }
             if (effectiveFontSizePx > 48f) {
                 // Disable pixel-grid hinting above small sizes so vector outlines stay geometrically pure at all zooms
                 this.hinting = Paint.HINTING_OFF
@@ -473,8 +465,6 @@ class FontRenderEngine(private val context: Context) {
             isItalic = layer.isItalic,
             isUnderline = layer.isUnderline,
             isStrikethrough = layer.isStrikethrough,
-            letterSpacing = layer.effectiveLetterSpacing,
-            wordSpacing = layer.effectiveWordSpacing,
             lineSpacingMultiplier = layer.lineSpacingMultiplier,
             strokeWidth = layer.strokeWidth,
             bgPillEnabled = layer.bgPillEnabled,
@@ -528,10 +518,6 @@ class FontRenderEngine(private val context: Context) {
 
         val fm = textPaint.fontMetrics
         val tmpRect = Rect()
-        val safeLetterSpacing = textPaint.letterSpacing
-        val safeWordSpacing = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            textPaint.wordSpacing
-        } else 0f
 
         var minInkLeft = Float.POSITIVE_INFINITY
         var minInkTop = Float.POSITIVE_INFINITY
@@ -571,7 +557,7 @@ class FontRenderEngine(private val context: Context) {
             val lineHasEmoji = segmentEmojiRuns(lineTrimmed).any { it.isEmoji }
             var inkL = visL
             var inkR = visR
-            if (!lineHasEmoji && !layer.isItalic && safeLetterSpacing == 0f && safeWordSpacing == 0f) {
+            if (!lineHasEmoji && !layer.isItalic) {
                 textPaint.getTextBounds(lineTrimmed, 0, lineTrimmed.length, tmpRect)
                 val adv = textPaint.measureText(lineTrimmed)
                 val lsb = tmpRect.left.toFloat().coerceAtLeast(0f)
@@ -579,24 +565,6 @@ class FontRenderEngine(private val context: Context) {
                 if (visR - visL > lsb + rsb + 2f) {
                     inkL = visL + lsb
                     inkR = visR - rsb
-                }
-            } else if (safeLetterSpacing != 0f || safeWordSpacing != 0f) {
-                val lineAdv = textPaint.measureText(lineTrimmed)
-                val effW = maxOf(contentW, lineAdv)
-                when (layer.align) {
-                    TextAlignOption.LEFT -> {
-                        inkL = rawL
-                        inkR = rawL + effW
-                    }
-                    TextAlignOption.RIGHT -> {
-                        inkR = rawR
-                        inkL = rawR - effW
-                    }
-                    TextAlignOption.CENTER -> {
-                        val mid = (rawL + rawR) * 0.5f
-                        inkL = mid - effW * 0.5f
-                        inkR = mid + effW * 0.5f
-                    }
                 }
             }
 
@@ -1239,10 +1207,6 @@ class FontRenderEngine(private val context: Context) {
         val textPaint = metrics.textPaint
         val fm = textPaint.fontMetrics
         val tmpRect = Rect()
-        val safeLetterSpacing = textPaint.letterSpacing
-        val safeWordSpacing = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            textPaint.wordSpacing
-        } else 0f
         val rawText = layer.text.ifEmpty { " " }
 
         val lineRects = mutableListOf<RectF>()
@@ -1267,7 +1231,7 @@ class FontRenderEngine(private val context: Context) {
             val lineHasEmoji = segmentEmojiRuns(lineTrimmed).any { it.isEmoji }
             var inkL = visL
             var inkR = visR
-            if (!lineHasEmoji && !layer.isItalic && safeLetterSpacing == 0f && safeWordSpacing == 0f) {
+            if (!lineHasEmoji && !layer.isItalic) {
                 textPaint.getTextBounds(lineTrimmed, 0, lineTrimmed.length, tmpRect)
                 val adv = textPaint.measureText(lineTrimmed)
                 val lsb = tmpRect.left.toFloat().coerceAtLeast(0f)
@@ -1275,24 +1239,6 @@ class FontRenderEngine(private val context: Context) {
                 if (visR - visL > lsb + rsb + 2f) {
                     inkL = visL + lsb
                     inkR = visR - rsb
-                }
-            } else if (safeLetterSpacing != 0f || safeWordSpacing != 0f) {
-                val lineAdv = textPaint.measureText(lineTrimmed)
-                val effW = maxOf(contentW, lineAdv)
-                when (layer.align) {
-                    TextAlignOption.LEFT -> {
-                        inkL = rawL
-                        inkR = rawL + effW
-                    }
-                    TextAlignOption.RIGHT -> {
-                        inkR = rawR
-                        inkL = rawR - effW
-                    }
-                    TextAlignOption.CENTER -> {
-                        val mid = (rawL + rawR) * 0.5f
-                        inkL = mid - effW * 0.5f
-                        inkR = mid + effW * 0.5f
-                    }
                 }
             }
 

@@ -130,7 +130,6 @@ class DrawToolTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -173,7 +172,6 @@ class DrawToolTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -261,7 +259,6 @@ class DrawToolTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }

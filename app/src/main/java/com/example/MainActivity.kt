@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
-import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -94,13 +93,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
 
     var showFontLibrarySheet by remember { mutableStateOf(false) }
-
-    // Direct Android Photo Picker (single or multiple photos, zero permissions, no file manager)
-    val photosPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = PickMultipleVisualMedia()
-    ) { uris ->
-        if (uris.isNotEmpty()) viewModel.stagePickedPhotosForCrop(uris)
-    }
 
     // Single Photo Picker for Filter -> Fill Media (clips inside selected layer)
     val fillMediaPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -207,11 +199,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     onNavigateBack = {
                         navController.popBackStack()
                     },
-                    onPickPhotosDirect = {
-                        photosPickerLauncher.launch(
-                            PickVisualMediaRequest(PickVisualMedia.ImageOnly)
-                        )
-                    },
                     onPickFillMediaDirect = {
                         fillMediaPickerLauncher.launch(
                             PickVisualMediaRequest(PickVisualMedia.ImageOnly)
@@ -261,9 +248,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
             state = universalImportState,
             onSelectTab = { viewModel.selectUniversalImportTab(it) },
             onSelectSortOrder = { viewModel.setUniversalImportSortOrder(it) },
-            onNavigateDirectory = { viewModel.navigateToUniversalDirectory(it) },
-            onNavigateBreadcrumb = { viewModel.navigateToUniversalBreadcrumb(it) },
-            onNavigateUpDirectory = { viewModel.navigateUpUniversalDirectory() },
             onImportItem = { viewModel.importUniversalItem(it) },
             onToggleSelection = { viewModel.toggleUniversalSelection(it) },
             onSelectAllVisible = { viewModel.selectAllUniversalItems(it) },

@@ -805,8 +805,8 @@ class KotlinExportEngine(private val context: Context) {
         canvas.translate(cx, cy)
         canvas.rotate(layer.rotationDeg)
         canvas.scale(
-            layer.scale * layer.stretchX * if (layer.flipHorizontal) -1f else 1f,
-            layer.scale * layer.stretchY * if (layer.flipVertical) -1f else 1f
+            layer.scale * if (layer.flipHorizontal) -1f else 1f,
+            layer.scale * if (layer.flipVertical) -1f else 1f
         )
 
         when (layer) {
@@ -940,8 +940,8 @@ class KotlinExportEngine(private val context: Context) {
                 val drawH = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
 
                 // Vector drawing layer: render preserved stroke paths directly at export resolution
-                val destW = drawW * cumulativeScale * layer.stretchX
-                val destH = drawH * cumulativeScale * layer.stretchY
+                val destW = drawW * cumulativeScale
+                val destH = drawH * cumulativeScale
                 val tintArgb = layer.tintColorArgb
                 val requiresPrepared = !layer.transform3D.isIdentity() ||
                     layer.blendMode != LayerBlendMode.NORMAL ||

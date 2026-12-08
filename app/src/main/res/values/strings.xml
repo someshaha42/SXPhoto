@@ -6,7 +6,6 @@
     <string name="universal_import_system_picker">System File Picker</string>
     <string name="universal_import_allow_all_files">Allow All Files Access</string>
     <string name="universal_import_sort_menu">Sort Archives</string>
-    <string name="universal_import_up">Parent Folder</string>
     <string name="universal_import_context_all">All Files</string>
     <string name="universal_import_context_fonts">Fonts</string>
     <string name="all_files_dialog_title">All Files Access Required</string>

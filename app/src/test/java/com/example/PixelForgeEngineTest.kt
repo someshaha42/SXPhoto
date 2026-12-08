@@ -39,8 +39,6 @@ import com.example.export.WorldReferenceSpace
 import com.example.model.ExportCropMode
 import com.example.model.ProjectDocument
 import com.example.model.TextAlignOption
-import com.example.model.TextCaseMode
-import com.example.model.TextCaseTransformer
 import com.example.model.TextLayer
 import com.example.model.ThreeDColorMode
 import com.example.model.ThreeDStyleType
@@ -89,23 +87,6 @@ class PixelForgeEngineTest {
             assertFalse("System default font cannot be deleted", repo.deleteImportedFont(FontRepository.SYSTEM_DEFAULT_FONT_ID))
             assertNotNull(renderEngine.getTypeface(FontRepository.SYSTEM_DEFAULT_FONT_ID))
         }
-    }
-
-    @Test
-    fun textCaseTransformerAppliesLowerUpperAndTitleCaseAcrossLines() {
-        val raw = "hELLO wORLD!\nsecond line   here 😀"
-        assertEquals(
-            "hello world!\nsecond line   here 😀",
-            TextCaseTransformer.apply(raw, TextCaseMode.LOWERCASE)
-        )
-        assertEquals(
-            "HELLO WORLD!\nSECOND LINE   HERE 😀",
-            TextCaseTransformer.apply(raw, TextCaseMode.UPPERCASE)
-        )
-        assertEquals(
-            "Hello World!\nSecond Line   Here 😀",
-            TextCaseTransformer.apply(raw, TextCaseMode.TITLE_CASE)
-        )
     }
 
     @Test
@@ -409,9 +390,7 @@ class PixelForgeEngineTest {
                         uriString = sourceFile.absolutePath,
                         originalWidth = 100,
                         originalHeight = 100,
-                        crop = ImageCropRect(left = 0f, top = 0f, right = 0.4f, bottom = 1f),
-                        stretchX = 1.5f,
-                        stretchY = 0.7f
+                        crop = ImageCropRect(left = 0f, top = 0f, right = 0.4f, bottom = 1f)
                     )
                 )
             )
@@ -513,38 +492,6 @@ class PixelForgeEngineTest {
         val savedLayer = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
         assertEquals(0x80FF4D4FL, savedLayer.colorArgb)
         assertEquals(0.6f, savedLayer.opacity, 0.001f)
-    }
-
-    @Test
-    fun anchoredOneSideStretchKeepsOppositeEdgePinned() {
-        val baseLayer = TextLayer(
-            id = "s_anchor",
-            text = "Anchor",
-            offsetXNorm = 0f,
-            offsetYNorm = 0f,
-            scale = 1f,
-            stretchX = 1f,
-            stretchY = 1f,
-            rotationDeg = 0f
-        )
-        // Drag right edge (+1, 0) rightwards by +40px on a 100x100 box inside 400x400 canvas:
-        // Old left edge = 200 - 50 = 150px. New width = 140px, center shifts +20px -> 220px.
-        // New left edge = 220 - 70 = 150px (pinned!), new right edge = 220 + 70 = 290px.
-        val stretched = StudioViewModel.computeAnchoredStretchTransform(
-            layer = baseLayer,
-            signX = 1f,
-            signY = 0f,
-            screenLocalDeltaX = 40f,
-            screenLocalDeltaY = 0f,
-            boxWpx = 100f,
-            boxHpx = 100f,
-            canvasWpx = 400f,
-            canvasHpx = 400f
-        )
-        assertEquals(1.4f, stretched.stretchX, 0.001f)
-        assertEquals(1.0f, stretched.stretchY, 0.001f)
-        assertEquals(0.05f, stretched.offsetXNorm, 0.001f) // 20px / 400px
-        assertEquals(0f, stretched.offsetYNorm, 0.001f)
     }
 
     @Test
@@ -849,24 +796,11 @@ class PixelForgeEngineTest {
 
         // Defaults: all transform locks start unlocked (false)
         assertEquals(
-            TransformLockState(stretchLocked = false, zoomLocked = false, rotationLocked = false, positionLocked = false),
+            TransformLockState(zoomLocked = false, rotationLocked = false, positionLocked = false),
             vm.transformLocks.value
         )
 
-        // Lock Stretch -> anchored stretch must be ignored
-        vm.toggleStretchLock()
-        assertTrue(vm.transformLocks.value.stretchLocked)
-        vm.transformLayerAnchoredStretch(id, 1f, 0f, 50f, 0f, 100f, 100f, 400f, 400f)
         var layer = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
-        assertEquals(1f, layer.stretchX, 0.0001f)
-
-        // Unlock Stretch -> anchored stretch works cleanly
-        vm.toggleStretchLock()
-        assertFalse(vm.transformLocks.value.stretchLocked)
-        vm.transformLayerAnchoredStretch(id, 1f, 0f, 40f, 0f, 100f, 100f, 400f, 400f)
-        layer = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
-        assertEquals(1.4f, layer.stretchX, 0.001f)
-
         // Lock Zoom, Rotation, Position -> transient transform must ignore them
         vm.toggleZoomLock()
         vm.toggleRotationLock()
@@ -1226,15 +1160,11 @@ class PixelForgeEngineTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun textWidthReflowHandleChangesWrapWidthWithoutStretchingWhenStretchLocked() {
+    fun textWidthReflowHandleChangesWrapWidthWithoutStretching() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         vm.createNewProject()
         val id = vm.addTextLayer("Responsive Wrapping Paragraph")!!
 
-        if (!vm.transformLocks.value.stretchLocked) {
-            vm.toggleStretchLock()
-        }
-        assertTrue(vm.transformLocks.value.stretchLocked)
         val initial = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
         val initialWrap = initial.wrapWidthNorm
 
@@ -1251,13 +1181,12 @@ class PixelForgeEngineTest {
         vm.endTransformTransaction()
 
         val afterFirstDrag = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
-        assertEquals("stretchX must remain unstretched", 1f, afterFirstDrag.stretchX, 0.0001f)
         val firstWrap = afterFirstDrag.wrapWidthNorm
         assertNotNull("wrapWidthNorm must be set on horizontal handle drag ($initialWrap -> $firstWrap)", firstWrap)
         assertTrue("wrapWidthNorm should shrink below max canvas width", firstWrap!! < 0.92f)
         assertTrue("Anchoring opposite edge shifts center leftward", afterFirstDrag.offsetXNorm < initial.offsetXNorm)
 
-        // Second -40px inward drag must reduce wrapWidthNorm by exact 40/400 = 0.10f without stretching
+        // Second -40px inward drag must reduce wrapWidthNorm by exact 40/400 = 0.10f
         vm.beginTransformTransaction()
         vm.updateSelectedTextWrapWidthTransient(
             layerId = id,
@@ -1270,7 +1199,6 @@ class PixelForgeEngineTest {
         vm.endTransformTransaction()
 
         val afterSecondDrag = StudioViewModel.findLayerRecursive(vm.document.value.layers, id) as TextLayer
-        assertEquals("stretchX must remain unstretched", 1f, afterSecondDrag.stretchX, 0.0001f)
         assertEquals(firstWrap - 0.10f, afterSecondDrag.wrapWidthNorm!!, 0.002f)
     }
 
@@ -2434,32 +2362,6 @@ class PixelForgeEngineTest {
         val tightW = renderEngine.measureTightTextBounds(wideLayer, 48f, 330f).widthPx
         val paddedW = renderEngine.measureTextLayerBounds(wideLayer, 48f, 330f).widthPx
         assertTrue("Effect-padded width ($paddedW) must exceed tight width ($tightW) even past maxWidthPx", paddedW > tightW + 20f)
-    }
-
-    @Test
-    fun letterSpacingExpandsBoundsSmoothlyWithoutClippingOrPrematureWrapping() {
-        val renderEngine = FontRenderEngine(context)
-        val repo = FontRepository(context, renderEngine)
-        val baseLayer = TextLayer(
-            text = "SPACING TEST",
-            fontId = repo.selectedFontId.value,
-            fontSizeSp = 36f,
-            letterSpacing = 0f,
-            spacingEnabled = true
-        )
-        val spacedLayer = baseLayer.copy(
-            letterSpacing = 0.6f
-        )
-
-        val tightBase = renderEngine.measureTightTextBounds(baseLayer, 36f, 300f).widthPx
-        val tightSpaced = renderEngine.measureTightTextBounds(spacedLayer, 36f, 300f).widthPx
-        assertTrue("Tight measured width of spaced layer ($tightSpaced) must be at least base ($tightBase)",
-            tightSpaced >= tightBase)
-
-        val paddedBase = renderEngine.measureTextLayerBounds(baseLayer, 36f, 300f).widthPx
-        val paddedSpaced = renderEngine.measureTextLayerBounds(spacedLayer, 36f, 300f).widthPx
-        assertTrue("Padded measured width of spaced layer ($paddedSpaced) must be at least base ($paddedBase)",
-            paddedSpaced >= paddedBase)
     }
 
     @Test

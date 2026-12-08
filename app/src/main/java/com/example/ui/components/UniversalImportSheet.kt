@@ -1,11 +1,9 @@
 package com.example.ui.components
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,15 +19,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.FontDownload
@@ -70,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.importer.ArchiveSortOrder
-import com.example.importer.ImportableDirectoryNode
 import com.example.importer.ImportableFileItem
 import com.example.importer.UniversalImportContext
 import com.example.importer.UniversalImportTab
@@ -95,9 +88,6 @@ fun UniversalImportSheet(
     state: UniversalImportUiState,
     onSelectTab: (UniversalImportTab) -> Unit,
     onSelectSortOrder: (ArchiveSortOrder) -> Unit,
-    onNavigateDirectory: (ImportableDirectoryNode) -> Unit,
-    onNavigateBreadcrumb: (Int) -> Unit,
-    onNavigateUpDirectory: () -> Boolean,
     onImportItem: (ImportableFileItem) -> Unit,
     onToggleSelection: (String) -> Unit = {},
     onSelectAllVisible: (List<ImportableFileItem>) -> Unit = {},
@@ -115,10 +105,6 @@ fun UniversalImportSheet(
     val style = StudioStyleTheme.colors
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
     val hasSelection = state.selectedItemIds.isNotEmpty()
-
-    BackHandler(enabled = state.activeTab == UniversalImportTab.FILE && state.fileListing.breadcrumbs.isNotEmpty()) {
-        onNavigateUpDirectory()
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -381,26 +367,6 @@ fun UniversalImportSheet(
                         dateFormatter = dateFormatter,
                         enabled = !state.isImporting,
                         onSelectAll = { onSelectAllVisible(state.fontItems) },
-                        onImportItem = onImportItem,
-                        onToggleSelection = onToggleSelection,
-                        onOpenSystemFilePicker = onOpenSystemFilePicker,
-                        onRequestAllFilesAccess = onRequestAllFilesAccess,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                }
-
-                UniversalImportTab.FILE -> {
-                    FileBrowserTabContent(
-                        state = state,
-                        hasSelection = hasSelection,
-                        dateFormatter = dateFormatter,
-                        enabled = !state.isImporting,
-                        onNavigateDirectory = onNavigateDirectory,
-                        onNavigateBreadcrumb = onNavigateBreadcrumb,
-                        onNavigateUpDirectory = onNavigateUpDirectory,
-                        onSelectAll = { onSelectAllVisible(state.fileListing.files) },
                         onImportItem = onImportItem,
                         onToggleSelection = onToggleSelection,
                         onOpenSystemFilePicker = onOpenSystemFilePicker,
@@ -687,220 +653,6 @@ private fun TextFontsTabContent(
             ) {
                 items(fonts, key = { it.id }) { item ->
                     val isSelected = item.id in selectedIds
-                    ImportableFileRow(
-                        item = item,
-                        isSelected = isSelected,
-                        dateFormatter = dateFormatter,
-                        enabled = enabled,
-                        onToggleSelection = { onToggleSelection(item.id) },
-                        onClick = {
-                            if (hasSelection) {
-                                onToggleSelection(item.id)
-                            } else {
-                                onImportItem(item)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileBrowserTabContent(
-    state: UniversalImportUiState,
-    hasSelection: Boolean,
-    dateFormatter: SimpleDateFormat,
-    enabled: Boolean,
-    onNavigateDirectory: (ImportableDirectoryNode) -> Unit,
-    onNavigateBreadcrumb: (Int) -> Unit,
-    onNavigateUpDirectory: () -> Boolean,
-    onSelectAll: () -> Unit,
-    onImportItem: (ImportableFileItem) -> Unit,
-    onToggleSelection: (String) -> Unit,
-    onOpenSystemFilePicker: () -> Unit,
-    onRequestAllFilesAccess: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val style = StudioStyleTheme.colors
-    val listing = state.fileListing
-
-    Column(
-        modifier = modifier.testTag("universal_import_file_panel"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Breadcrumb bar with Up navigation + Select All files in current directory
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (listing.breadcrumbs.isNotEmpty()) {
-                IconButton(
-                    onClick = { onNavigateUpDirectory() },
-                    enabled = enabled,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .neumorphicRaised(cornerRadius = 12.dp)
-                        .testTag("universal_import_file_up_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.universal_import_up),
-                        tint = style.ink,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (listing.breadcrumbs.isEmpty()) {
-                        style.minimalistPrimary.copy(alpha = 0.18f)
-                    } else {
-                        style.neuSurface
-                    },
-                    modifier = Modifier
-                        .clickable(enabled = enabled && listing.breadcrumbs.isNotEmpty()) {
-                            onNavigateBreadcrumb(-1)
-                        }
-                        .testTag("universal_import_breadcrumb_root")
-                ) {
-                    Text(
-                        text = "Storage",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = style.ink,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-
-                listing.breadcrumbs.forEachIndexed { idx, crumb ->
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    val isLast = idx == listing.breadcrumbs.lastIndex
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isLast) {
-                            style.minimalistPrimary.copy(alpha = 0.18f)
-                        } else {
-                            style.neuSurface
-                        },
-                        modifier = Modifier
-                            .clickable(enabled = enabled && !isLast) {
-                                onNavigateBreadcrumb(idx)
-                            }
-                    ) {
-                        Text(
-                            text = crumb.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
-                            color = style.ink,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-
-            if (listing.files.isNotEmpty()) {
-                TextButton(
-                    onClick = onSelectAll,
-                    enabled = enabled,
-                    colors = studioTextButtonColors(),
-                    modifier = Modifier.testTag("universal_import_select_all_button")
-                ) {
-                    Text(
-                        text = if (listing.files.all { it.id in state.selectedItemIds }) "Unselect" else "Select All",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        if (listing.directories.isEmpty() && listing.files.isEmpty()) {
-            val emptyHint = "No folders or files with .ttf or .zip resources found here."
-            EmptyImportStateCard(
-                message = emptyHint,
-                showAllFilesCta = !state.isAllFilesAccessGranted && listing.breadcrumbs.isEmpty(),
-                onRequestAllFilesAccess = onRequestAllFilesAccess,
-                onOpenSystemFilePicker = onOpenSystemFilePicker
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("universal_import_file_list"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(listing.directories, key = { it.id }) { dir ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .neumorphicRaised(cornerRadius = 16.dp)
-                            .clickable(enabled = enabled) { onNavigateDirectory(dir) }
-                            .minimumInteractiveComponentSize()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("universal_import_dir_${dir.name}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(StudioAmber.copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = StudioAmber,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = dir.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = style.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = dir.displayPath,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open folder",
-                            tint = style.ink
-                        )
-                    }
-                }
-
-                items(listing.files, key = { it.id }) { item ->
-                    val isSelected = item.id in state.selectedItemIds
                     ImportableFileRow(
                         item = item,
                         isSelected = isSelected,

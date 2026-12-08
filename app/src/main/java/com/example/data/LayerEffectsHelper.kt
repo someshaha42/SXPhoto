@@ -953,8 +953,8 @@ object LayerEffectsHelper {
                 childMatrix.preTranslate(child.offsetXNorm * safeW, child.offsetYNorm * safeH)
                 childMatrix.preRotate(child.rotationDeg)
                 childMatrix.preScale(
-                    child.scale * child.stretchX * if (child.flipHorizontal) -1f else 1f,
-                    child.scale * child.stretchY * if (child.flipVertical) -1f else 1f
+                    child.scale * if (child.flipHorizontal) -1f else 1f,
+                    child.scale * if (child.flipVertical) -1f else 1f
                 )
                 when (child) {
                     is GroupLayer -> {

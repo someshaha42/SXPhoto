@@ -155,7 +155,6 @@ fun CropWorkspaceBackdrop(
 
 /**
  * Shared direct-manipulation Crop Viewport used identically by:
- * - Photo Import Crop (`PendingPhotoCropOverlay`)
  * - Full-Screen Layer Crop Workspace (`LayerCropWorkspaceOverlay`)
  * - Pre-Save / Export Crop (`ExportCropOverlay`)
  *

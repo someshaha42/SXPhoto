@@ -54,8 +54,6 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Brush
@@ -65,15 +63,12 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
-import androidx.compose.material.icons.rounded.FormatBold
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Texture
 import androidx.compose.material.icons.rounded.Title
@@ -81,8 +76,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -150,9 +143,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.compat.rememberDeviceEnvironment
@@ -180,15 +171,11 @@ import com.example.ui.components.ExportSavedCompletionDialog
 import com.example.ui.components.FilterToolPanel
 import com.example.ui.components.FloatingEyedropperOverlay
 import com.example.ui.components.FontBrowserToolPanel
-import com.example.ui.components.FormatToolPanel
 import com.example.ui.components.LayerCropWorkspaceOverlay
 import com.example.ui.components.LayersSideDrawer
 import com.example.ui.components.MyProjectsSideDrawer
 import com.example.ui.components.OutlineToolPanel
-import com.example.ui.components.PendingPhotoCropOverlay
 import com.example.ui.components.RotateTransformPanel
-import com.example.ui.components.SpacingToolPanel
-import com.example.ui.components.StretchToolPanel
 import com.example.ui.components.TextureToolPanel
 import com.example.ui.theme.MinimalistRoyalBlue
 import com.example.ui.theme.StudioAmber
@@ -213,7 +200,6 @@ import kotlin.math.roundToInt
 fun EditorScreen(
     viewModel: StudioViewModel,
     onNavigateBack: () -> Unit,
-    onPickPhotosDirect: () -> Unit,
     onPickFillMediaDirect: () -> Unit = {},
     onPickBackgroundImageDirect: () -> Unit = {},
     onOpenFontLibrary: () -> Unit,
@@ -250,7 +236,6 @@ fun EditorScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val transformLocks by viewModel.transformLocks.collectAsStateWithLifecycle()
     val snapGuides by viewModel.snapGuides.collectAsStateWithLifecycle()
-    val pendingCropQueue by viewModel.pendingCropQueue.collectAsStateWithLifecycle()
     val isEditingFillMedia by viewModel.isEditingFillMedia.collectAsStateWithLifecycle()
     val outlineDraftAccents by viewModel.outlineDraftAccents.collectAsStateWithLifecycle()
     val activeOutlineDetailMode by viewModel.activeOutlineDetailMode.collectAsStateWithLifecycle()
@@ -266,7 +251,6 @@ fun EditorScreen(
     val layerCropState by viewModel.layerCropState.collectAsStateWithLifecycle()
     val layerCropBitmap by viewModel.layerCropBitmap.collectAsStateWithLifecycle()
 
-    var showTopAddMenu by remember { mutableStateOf(false) }
     var inspectingSavedItem by remember { mutableStateOf<SavedMediaItem?>(null) }
     var pendingHideTab by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -310,7 +294,6 @@ fun EditorScreen(
                 focusManager.clearFocus()
                 keyboardController?.hide()
             }
-            showTopAddMenu -> showTopAddMenu = false
             showProjectsDrawer -> {
                 viewModel.setShowProjectsDrawer(false)
             }
@@ -428,23 +411,21 @@ fun EditorScreen(
                     (document.selectedLayerId == null && (draftText.isNotBlank() || activeToolDrawer == ToolDrawerTab.FONT))
                 val isPhotoSelected = selectedLayer is ImageLayer || isGroupPhotoMode
                 val visibleBottomToolCount = when {
-                    isInTextMode -> listOf("dock_font", "dock_color", "dock_format", "dock_outline", "dock_spacing", "dock_texture", "dock_stretch")
-                    isPhotoSelected -> listOf("dock_color", "dock_texture", "dock_outline", "dock_stretch", "dock_draw")
+                    isInTextMode -> listOf("dock_font", "dock_color", "dock_outline", "dock_texture")
+                    isPhotoSelected -> listOf("dock_color", "dock_texture", "dock_outline", "dock_draw")
                     selectedLayer is GroupLayer -> emptyList()
-                    else -> listOf("dock_photo", "dock_text_plus", "dock_draw")
+                    else -> listOf("dock_text_plus", "dock_draw")
                 }.count { it !in settings.hiddenTabIds }
                 val isDrawModeActive = activeToolDrawer == ToolDrawerTab.DRAW
                 val hideBottomDockArea = isDrawModeActive
                 val bottomBarReserveDp = when {
                     isDrawModeActive -> 148.dp
-                    visibleBottomToolCount > 4 -> 138.dp
+                    visibleBottomToolCount > 0 -> 138.dp
                     else -> 96.dp
                 }
                 val maxSafeDrawerHeight = (availH - topBarHeightDp - bottomBarReserveDp - 24.dp).coerceAtLeast(96.dp)
                 val dockedPanelHeight = when (activeToolDrawer) {
-                    ToolDrawerTab.FORMAT -> (availH * 0.24f).coerceIn(148.dp, 180.dp)
                     ToolDrawerTab.OUTLINE -> (availH * 0.39f).coerceIn(232.dp, 300.dp)
-                    ToolDrawerTab.STRETCH -> 108.dp
                     else -> (availH * 0.25f).coerceIn(156.dp, 192.dp)
                 }.coerceAtMost(maxSafeDrawerHeight)
 
@@ -493,41 +474,6 @@ fun EditorScreen(
                                         )
                                     )
                                 }
-                                add(
-                                    TopBarControlSpec(
-                                        id = "top_add",
-                                        icon = Icons.Rounded.Add,
-                                        label = "Add",
-                                        tag = "top_add_button",
-                                        onClick = { showTopAddMenu = true },
-                                        dropdownContent = {
-                                            DropdownMenu(
-                                                expanded = showTopAddMenu,
-                                                onDismissRequest = { showTopAddMenu = false },
-                                                modifier = Modifier.testTag("top_add_menu")
-                                            ) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Text") },
-                                                    leadingIcon = { Icon(Icons.Rounded.Title, contentDescription = null) },
-                                                    modifier = Modifier.testTag("top_add_text_option"),
-                                                    onClick = {
-                                                        showTopAddMenu = false
-                                                        viewModel.startNewTextDraft()
-                                                    }
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text("Image") },
-                                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
-                                                    modifier = Modifier.testTag("top_add_image_option"),
-                                                    onClick = {
-                                                        showTopAddMenu = false
-                                                        onPickPhotosDirect()
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    )
-                                )
                                 add(
                                     TopBarControlSpec(
                                         id = "top_undo",
@@ -645,10 +591,8 @@ fun EditorScreen(
                                 fontRenderEngine = viewModel.fontRenderEngine,
                                 isZoomMode = isZoomMode,
                                 isCropMode = false,
-                                isStretchMode = activeToolDrawer == ToolDrawerTab.STRETCH,
                                 isEditingFillMedia = isEditingFillMedia,
                                 isCreatorViewActive = isCreatorViewActive,
-                                creatorViewMaskColorArgb = settings.creatorViewColorArgb,
                                 transformLocks = transformLocks,
                                 snapGuides = snapGuides,
                                 canvasZoom = canvasZoom,
@@ -666,11 +610,10 @@ fun EditorScreen(
                                 onEmptyCanvasTap = { viewModel.onEmptyCanvasAreaTapped() },
                                 onDeleteLayer = { viewModel.deleteLayer(it) },
                                 onDuplicateLayer = { viewModel.duplicateLayer(it) },
-                                onFlipHorizontalLayer = { viewModel.flipLayerHorizontal(it) },
-                                onTransformLayer = { id, dx, dy, sc, rot, sx, sy ->
+                                onTransformLayer = { id, dx, dy, sc, rot ->
                                     val liveDoc = viewModel.document.value
                                     if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
-                                        viewModel.transformLayerTransient(id, dx, dy, sc, rot, sx, sy)
+                                        viewModel.transformLayerTransient(id, dx, dy, sc, rot)
                                     }
                                 },
                                 onPinchZoomAnchored = { id, sc, fxNorm, fyNorm, panDx, panDy ->
@@ -686,22 +629,10 @@ fun EditorScreen(
                                         )
                                     }
                                 },
-                                onAnchoredStretch = { id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy ->
-                                    val liveDoc = viewModel.document.value
-                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
-                                        viewModel.transformLayerAnchoredStretch(id, sx, sy, sdx, sdy, bw, bh, cw, ch, aox, aoy)
-                                    }
-                                },
                                 onTextWidthReflow = { id, signX, sdx, bw, cw, ch ->
                                     val liveDoc = viewModel.document.value
                                     if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
                                         viewModel.updateSelectedTextWrapWidthTransient(id, signX, sdx, bw, cw, ch)
-                                    }
-                                },
-                                onTextLetterSpacingDrag = { id, deltaEm ->
-                                    val liveDoc = viewModel.document.value
-                                    if (liveDoc.selectedLayerId == id || id in liveDoc.effectiveSelectionOrder) {
-                                        viewModel.updateTextLetterSpacingTransient(id, deltaEm)
                                     }
                                 },
                                 onTransformFillMedia = { dx, dy, sc, rot, fxRatio, fyRatio ->
@@ -800,7 +731,6 @@ fun EditorScreen(
                             activeToolDrawer != ToolDrawerTab.TEXT &&
                             activeToolDrawer != ToolDrawerTab.FONT &&
                             activeToolDrawer != ToolDrawerTab.THREE_D &&
-                            activeToolDrawer != ToolDrawerTab.LINE_SPACING &&
                             activeToolDrawer != ToolDrawerTab.DRAW &&
                             activeToolDrawer != ToolDrawerTab.ERASER &&
                             activeToolDrawer != ToolDrawerTab.CROP
@@ -827,17 +757,6 @@ fun EditorScreen(
                                                 onCommitColor = { viewModel.applyColorToSelectedLayer(it) },
                                                 onLaunchFloatingEyedropper = {
                                                     viewModel.startEyedropper(EyedropperTarget.SELECTED_LAYER)
-                                                }
-                                            )
-                                        }
-                                        ToolDrawerTab.FORMAT -> {
-                                            FormatToolPanel(
-                                                selectedLayer = selectedLayer,
-                                                onUpdateTextLayer = { transform ->
-                                                    viewModel.updateSelectedTextLayer(transform)
-                                                },
-                                                onApplyTextCase = { mode ->
-                                                    viewModel.applyTextCaseMode(mode)
                                                 }
                                             )
                                         }
@@ -874,19 +793,6 @@ fun EditorScreen(
                                             )
                                         }
                                         ToolDrawerTab.FONT -> Unit
-                                        ToolDrawerTab.PHOTO -> Unit
-                                        ToolDrawerTab.SPACING -> {
-                                            SpacingToolPanel(
-                                                selectedTextLayer = selectedTextLayer,
-                                                draftStyle = draftTextStyle,
-                                                onUpdateTextLayer = { viewModel.updateSelectedTextLayer(it) },
-                                                onUpdateTextLayerTransient = { viewModel.updateSelectedTextLayerTransient(it) },
-                                                onEndTransaction = { viewModel.endTransformTransaction() },
-                                                onToggleSpacingEnabled = { viewModel.toggleSpacingEnabled(it) },
-                                                onResetSpacing = { viewModel.resetSelectedSpacing() },
-                                                onDone = { viewModel.closeToolDrawer() }
-                                            )
-                                        }
                                         ToolDrawerTab.TEXT -> Unit
                                         ToolDrawerTab.ROTATE -> {
                                             RotateTransformPanel(
@@ -936,18 +842,6 @@ fun EditorScreen(
                                                 onEndTransaction = { viewModel.endTransformTransaction() }
                                             )
                                         }
-                                        ToolDrawerTab.STRETCH -> {
-                                            StretchToolPanel(
-                                                selectedLayer = selectedLayer,
-                                                stretchLocked = transformLocks.stretchLocked,
-                                                canUndo = canUndo,
-                                                canRedo = canRedo,
-                                                onUndo = { viewModel.undo() },
-                                                onRedo = { viewModel.redo() },
-                                                onReset = { viewModel.resetSelectedLayerStretch() }
-                                            )
-                                        }
-                                        ToolDrawerTab.LINE_SPACING,
                                         ToolDrawerTab.THREE_D,
                                         ToolDrawerTab.DRAW,
                                         ToolDrawerTab.ERASER,
@@ -990,7 +884,6 @@ fun EditorScreen(
                                 onToggleVisibility = { viewModel.toggleLayerVisibility(it) },
                                 onToggleLock = { viewModel.toggleLayerLock(it) },
                                 onDuplicateLayer = { viewModel.duplicateLayer(it) },
-                                onFlipHorizontal = { viewModel.flipLayerHorizontal(it) },
                                 onFlipVertical = { viewModel.flipLayerVertical(it) },
                                 onDeleteLayer = { viewModel.deleteLayer(it) },
                                 onMoveLayerOrder = { id, dir -> viewModel.moveLayerOrder(id, dir) },
@@ -1054,14 +947,6 @@ fun EditorScreen(
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.COLOR) }
                                     ),
                                     DockToolSpec(
-                                        id = "dock_format",
-                                        icon = Icons.Rounded.FormatBold,
-                                        label = "Format",
-                                        selected = activeToolDrawer == ToolDrawerTab.FORMAT,
-                                        tag = "bottom_tool_format",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.FORMAT) }
-                                    ),
-                                    DockToolSpec(
                                         id = "dock_outline",
                                         icon = Icons.Rounded.AutoAwesome,
                                         label = "Outline",
@@ -1070,28 +955,12 @@ fun EditorScreen(
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.OUTLINE) }
                                     ),
                                     DockToolSpec(
-                                        id = "dock_spacing",
-                                        icon = Icons.Rounded.SwapHoriz,
-                                        label = "Spacing",
-                                        selected = activeToolDrawer == ToolDrawerTab.SPACING,
-                                        tag = "bottom_tool_spacing",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.SPACING) }
-                                    ),
-                                    DockToolSpec(
                                         id = "dock_texture",
                                         icon = Icons.Rounded.Texture,
                                         label = "Texture",
                                         selected = activeToolDrawer == ToolDrawerTab.TEXTURE,
                                         tag = "bottom_tool_texture",
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.TEXTURE) }
-                                    ),
-                                    DockToolSpec(
-                                        id = "dock_stretch",
-                                        icon = Icons.Rounded.AspectRatio,
-                                        label = "Stretch",
-                                        selected = activeToolDrawer == ToolDrawerTab.STRETCH,
-                                        tag = "bottom_tool_stretch",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.STRETCH) }
                                     )
                                 )
                                 isPhotoSelected -> listOf(
@@ -1120,14 +989,6 @@ fun EditorScreen(
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.OUTLINE) }
                                     ),
                                     DockToolSpec(
-                                        id = "dock_stretch",
-                                        icon = Icons.Rounded.AspectRatio,
-                                        label = "Stretch",
-                                        selected = activeToolDrawer == ToolDrawerTab.STRETCH,
-                                        tag = "bottom_tool_stretch",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.STRETCH) }
-                                    ),
-                                    DockToolSpec(
                                         id = "dock_draw",
                                         icon = Icons.Rounded.Brush,
                                         label = "Draw",
@@ -1138,14 +999,6 @@ fun EditorScreen(
                                 )
                                 selectedLayer is GroupLayer -> emptyList()
                                 else -> listOf(
-                                    DockToolSpec(
-                                        id = "dock_photo",
-                                        icon = Icons.Rounded.Image,
-                                        label = "Photo",
-                                        selected = false,
-                                        tag = "bottom_tool_photo",
-                                        onClick = onPickPhotosDirect
-                                    ),
                                     DockToolSpec(
                                         id = "dock_text_plus",
                                         icon = Icons.Rounded.Title,
@@ -1527,15 +1380,6 @@ fun EditorScreen(
             )
         }
 
-        val pendingPhoto = pendingCropQueue.firstOrNull()
-        if (pendingPhoto != null) {
-            PendingPhotoCropOverlay(
-                pendingPhoto = pendingPhoto,
-                onDelete = { viewModel.discardCurrentPendingCrop() },
-                onDone = { crop, shape -> viewModel.commitCurrentPendingCrop(crop, shape) }
-            )
-        }
-
         if (isInlineTextEditing) {
             val activeText = selectedTextLayer?.text ?: draftText
             val activeStyle = selectedTextLayer ?: draftTextStyle
@@ -1750,8 +1594,7 @@ internal data class TopBarControlSpec(
     val highlighted: Boolean = false,
     val highlightColor: Color = StudioAmber,
     val tag: String,
-    val onClick: () -> Unit,
-    val dropdownContent: (@Composable () -> Unit)? = null
+    val onClick: () -> Unit
 )
 
 private data class DockToolSpec(
@@ -1928,7 +1771,6 @@ private fun TopUnifiedPageGrid(
                             ) { onRequestHideTab(item.id, item.label) },
                             onClick = item.onClick
                         )
-                        item.dropdownContent?.invoke()
                     }
                 }
             }
@@ -2304,10 +2146,6 @@ private fun FullScreenTextInputOverlay(
         }
         if (parts.isEmpty()) TextDecoration.None else TextDecoration.combine(parts)
     }
-    val previewLetterSpacing = remember(textStyleLayer.effectiveLetterSpacing) {
-        val clamped = textStyleLayer.effectiveLetterSpacing.coerceIn(-0.08f, 3.0f)
-        if (clamped == 0f) TextUnit.Unspecified else clamped.em
-    }
     val visualTransformation = remember(
         emojiFontFamily,
         emojiSourceMode,
@@ -2464,7 +2302,6 @@ private fun FullScreenTextInputOverlay(
                     fontWeight = effectiveWeight,
                     fontStyle = effectiveStyle,
                     textDecoration = textDecoration,
-                    letterSpacing = previewLetterSpacing,
                     shadow = textShadow,
                     textAlign = composeTextAlign
                 ),

@@ -47,7 +47,6 @@ import com.example.fonts.ImportHistoryEntry
 import com.example.importer.AllFilesAccessHelper
 import com.example.importer.AllFilesAccessUiState
 import com.example.importer.ArchiveSortOrder
-import com.example.importer.ImportableDirectoryNode
 import com.example.importer.ImportableFileItem
 import com.example.importer.ImportableFileKind
 import com.example.importer.UniversalArchiveProcessor
@@ -80,8 +79,6 @@ import com.example.model.LayerEffectStyle
 import com.example.model.LayerFillStyle
 import com.example.model.ProjectDocument
 import com.example.model.TextAlignOption
-import com.example.model.TextCaseMode
-import com.example.model.TextCaseTransformer
 import com.example.model.TextLayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,18 +134,13 @@ enum class ToolDrawerTab(val label: String) {
     NONE(""),
     CROP("Crop"),
     COLOR("Color"),
-    FORMAT("Format"),
     OUTLINE("Outline"),
     FONT("Font"),
-    PHOTO("Photo"),
     TEXT("Text"),
-    SPACING("Spacing"),
-    LINE_SPACING("Line Spacing"),
     ROTATE("Rotate"),
     THREE_D("3D"),
     FILTER("Filter"),
     TEXTURE("Texture"),
-    STRETCH("Stretch"),
     DRAW("Draw"),
     ERASER("Eraser")
 }
@@ -169,11 +161,9 @@ enum class EyedropperTarget {
 /**
  * Lock flags where ON (true) disables that transform on canvas touch/handles,
  * and OFF (false) keeps that transform active.
- * Stretch is ON (locked) by default so accidental dragging/zooming never stretches;
  * Zoom, Rotation, and Position are OFF (unlocked) by default.
  */
 data class TransformLockState(
-    val stretchLocked: Boolean = false,
     val zoomLocked: Boolean = false,
     val rotationLocked: Boolean = false,
     val positionLocked: Boolean = false
@@ -186,15 +176,6 @@ data class CanvasSnapGuidesState(
     val rotationSnappedDeg: Float? = null,
     val snappedLayerOffsetXNorm: Float = 0f,
     val snappedLayerOffsetYNorm: Float = 0f
-)
-
-data class PendingImportPhoto(
-    val id: String = UUID.randomUUID().toString(),
-    val uriString: String,
-    val displayName: String,
-    val originalWidth: Int,
-    val originalHeight: Int,
-    val previewBitmap: Bitmap
 )
 
 data class LayerCropWorkspaceState(
@@ -322,8 +303,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _draftTextStyle = MutableStateFlow(TextLayer(text = ""))
     val draftTextStyle: StateFlow<TextLayer> = _draftTextStyle.asStateFlow()
 
-    private var lastAppliedCaseMode: TextCaseMode? = null
-
     private val _isZoomMode = MutableStateFlow(false)
     val isZoomMode: StateFlow<Boolean> = _isZoomMode.asStateFlow()
 
@@ -374,9 +353,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var snapRotTarget: Float? = null
     private var snapRotEscape = 0f
 
-    private val _pendingCropQueue = MutableStateFlow<List<PendingImportPhoto>>(emptyList())
-    val pendingCropQueue: StateFlow<List<PendingImportPhoto>> = _pendingCropQueue.asStateFlow()
-
     private val _isEditingFillMedia = MutableStateFlow(false)
     val isEditingFillMedia: StateFlow<Boolean> = _isEditingFillMedia.asStateFlow()
 
@@ -401,7 +377,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val allFilesAccessState: StateFlow<AllFilesAccessUiState> = _allFilesAccessState.asStateFlow()
 
     private var universalScanJob: Job? = null
-    private var universalFileListJob: Job? = null
 
     private val _drawState = MutableStateFlow(DrawToolState())
     val drawState: StateFlow<DrawToolState> = _drawState.asStateFlow()
@@ -603,7 +578,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (nextTab == ToolDrawerTab.NONE) {
             if (!isTextToolCompatible(selected)) {
                 _draftText.value = ""
-                lastAppliedCaseMode = null
             }
         }
         if (nextTab != ToolDrawerTab.DRAW) {
@@ -628,7 +602,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val selected = findLayerRecursive(_document.value.layers, _document.value.selectedLayerId)
         if (!isTextToolCompatible(selected)) {
             _draftText.value = ""
-            lastAppliedCaseMode = null
         }
     }
 
@@ -665,7 +638,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         _isMultiSelectMode.value = false
         _draftText.value = ""
-        lastAppliedCaseMode = null
         selectLayer(null)
     }
 
@@ -688,7 +660,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         _activeToolDrawer.value = ToolDrawerTab.NONE
         _draftText.value = ""
-        lastAppliedCaseMode = null
         selectLayer(null)
     }
 
@@ -732,11 +703,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setZoomMode(enabled: Boolean) {
         _isZoomMode.value = enabled
-    }
-
-    fun toggleStretchLock() {
-        val cur = _transformLocks.value
-        _transformLocks.value = cur.copy(stretchLocked = !cur.stretchLocked)
     }
 
     fun toggleZoomLock() {
@@ -954,7 +920,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
-        lastAppliedCaseMode = null
         val s = settings.value
         val fresh = ProjectDocument(
             id = UUID.randomUUID().toString(),
@@ -996,7 +961,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
-        lastAppliedCaseMode = null
         preloadProjectAssetsSync(loaded)
         _document.value = loaded
         syncPinnedFonts()
@@ -1190,7 +1154,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectLayer(layerId: String?) {
         endTransformTransaction()
-        lastAppliedCaseMode = null
         _isEditingFillMedia.value = false
         if (layerId != _document.value.selectedLayerId) {
             _activeOutlineDetailMode.value = null
@@ -1199,8 +1162,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (_activeToolDrawer.value == ToolDrawerTab.THREE_D ||
                 _activeToolDrawer.value == ToolDrawerTab.CROP ||
                 _activeToolDrawer.value == ToolDrawerTab.FILTER ||
-                _activeToolDrawer.value == ToolDrawerTab.TEXTURE ||
-                _activeToolDrawer.value == ToolDrawerTab.FORMAT
+                _activeToolDrawer.value == ToolDrawerTab.TEXTURE
             ) {
                 if (_activeToolDrawer.value == ToolDrawerTab.CROP) {
                     clearCropSession()
@@ -1226,10 +1188,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val currentTab = _activeToolDrawer.value
         val tabIncompatible = when (currentTab) {
             ToolDrawerTab.TEXT,
-            ToolDrawerTab.FONT,
-            ToolDrawerTab.FORMAT,
-            ToolDrawerTab.SPACING,
-            ToolDrawerTab.LINE_SPACING -> !isTextToolCompatible(layer)
+            ToolDrawerTab.FONT -> !isTextToolCompatible(layer)
             ToolDrawerTab.CROP,
             ToolDrawerTab.ERASER,
             ToolDrawerTab.DRAW -> true
@@ -1280,7 +1239,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun enterMultiSelectWithLayer(layerId: String) {
-        lastAppliedCaseMode = null
         val current = _document.value
         val existingOrder = current.effectiveSelectionOrder.toMutableList()
         if (layerId !in existingOrder) {
@@ -1299,7 +1257,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleMultiSelectLayer(layerId: String) {
-        lastAppliedCaseMode = null
         val current = _document.value
         val existingOrder = current.effectiveSelectionOrder.toMutableList()
         if (layerId in existingOrder) {
@@ -1324,115 +1281,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun stagePickedPhotosForCrop(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        if (!canAddLayer(1)) return
-        viewModelScope.launch {
-            val doc = _document.value
-            val staged = mutableListOf<PendingImportPhoto>()
-            for (uri in uris) {
-                val meta = mediaManager.importImage(
-                    sourceUri = uri,
-                    projectId = doc.id,
-                    keepLocalCopy = true
-                )
-                val bmp = mediaManager.decodeRgba8888Bitmap(meta.uriString, maxDimension = null)
-                if (bmp != null) {
-                    staged.add(
-                        PendingImportPhoto(
-                            uriString = meta.uriString,
-                            displayName = meta.displayName.substringBeforeLast('.').take(18).ifBlank { "Photo" },
-                            originalWidth = meta.width,
-                            originalHeight = meta.height,
-                            previewBitmap = bmp
-                        )
-                    )
-                }
-            }
-            if (staged.isNotEmpty()) {
-                _pendingCropQueue.value = _pendingCropQueue.value + staged
-            }
-        }
-    }
-
-    fun discardCurrentPendingCrop() {
-        val queue = _pendingCropQueue.value
-        if (queue.isEmpty()) return
-        _pendingCropQueue.value = queue.drop(1)
-    }
-
-    fun commitCurrentPendingCrop(crop: ImageCropRect, cropShape: ImageCropShape) {
-        val queue = _pendingCropQueue.value
-        val current = queue.firstOrNull() ?: return
-        _pendingCropQueue.value = queue.drop(1)
-        if (!canAddLayer(1)) return
-
-        val decodedMap = _imageBitmaps.value.toMutableMap()
-        decodedMap[current.uriString] = current.previewBitmap
-        _imageBitmaps.value = decodedMap
-
-        val layer = ImageLayer(
-            name = current.displayName,
-            uriString = current.uriString,
-            originalWidth = current.originalWidth,
-            originalHeight = current.originalHeight,
-            crop = crop.normalized(),
-            cropShape = cropShape
-        )
-        commitChange { doc ->
-            doc.copy(
-                layers = doc.layers + layer,
-                selectedLayerId = layer.id,
-                selectionOrder = listOf(layer.id)
-            )
-        }
-    }
-
-    fun addImagesFromPicker(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        if (!canAddLayer(1)) return
-        viewModelScope.launch {
-            val doc = _document.value
-            val importedLayers = mutableListOf<ImageLayer>()
-            val decodedMap = _imageBitmaps.value.toMutableMap()
-
-            for (uri in uris) {
-                val meta = mediaManager.importImage(
-                    sourceUri = uri,
-                    projectId = doc.id,
-                    keepLocalCopy = true
-                )
-                val bmp = mediaManager.decodeRgba8888Bitmap(meta.uriString, maxDimension = null)
-                if (bmp != null) {
-                    decodedMap[meta.uriString] = bmp
-                }
-                val stagger = importedLayers.size * 0.04f
-                importedLayers.add(
-                    ImageLayer(
-                        name = meta.displayName.substringBeforeLast('.').take(18).ifBlank { "Photo" },
-                        uriString = meta.uriString,
-                        originalWidth = meta.width,
-                        originalHeight = meta.height,
-                        offsetXNorm = stagger,
-                        offsetYNorm = stagger
-                    )
-                )
-            }
-
-            if (importedLayers.isNotEmpty()) {
-                _imageBitmaps.value = decodedMap
-                val addedLastId = importedLayers.last().id
-                commitChange { current ->
-                    current.copy(
-                        layers = current.layers + importedLayers,
-                        selectedLayerId = addedLastId,
-                        selectionOrder = listOf(addedLastId)
-                    )
-                }
-            }
-        }
-    }
-
     fun openTextToolDrawer() {
         if (_activeToolDrawer.value == ToolDrawerTab.TEXT) {
             closeToolDrawer()
@@ -1447,7 +1295,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _draftText.value = ""
             _draftTextStyle.value = _draftTextStyle.value.copy(fontId = fontRepository.selectedFontId.value)
         }
-        lastAppliedCaseMode = null
         _activeToolDrawer.value = ToolDrawerTab.TEXT
     }
 
@@ -1456,7 +1303,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             cancelInlineTextEditing()
             return
         }
-        lastAppliedCaseMode = null
         _draftText.value = ""
         _draftTextStyle.value = TextLayer(
             text = "",
@@ -1474,12 +1320,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isInlineTextEditing.value = false
         if (_document.value.selectedLayerId == null) {
             _draftText.value = ""
-            lastAppliedCaseMode = null
         }
     }
 
     fun updateDraftText(text: String) {
-        lastAppliedCaseMode = null
         _draftText.value = text
     }
 
@@ -1502,7 +1346,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (raw.isBlank()) {
             // Do not add empty unconfirmed draft text
             _draftText.value = ""
-            lastAppliedCaseMode = null
             _isInlineTextEditing.value = false
             _activeToolDrawer.value = ToolDrawerTab.NONE
             return
@@ -1528,7 +1371,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         _draftText.value = ""
-        lastAppliedCaseMode = null
         _isInlineTextEditing.value = false
         _activeToolDrawer.value = ToolDrawerTab.NONE
     }
@@ -1596,7 +1438,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSelectedTextTransient(text: String) {
-        lastAppliedCaseMode = null
         val selId = _document.value.selectedLayerId
         val existing = findLayerRecursive(_document.value.layers, selId)
         if (existing !is TextLayer || selId == null) {
@@ -1609,122 +1450,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (layer is TextLayer) {
                     layer.copy(
                         text = text,
-                        name = text.take(14).ifBlank { "Text" },
-                        textCaseMode = null,
-                        preCaseText = null
+                        name = text.take(14).ifBlank { "Text" }
                     )
                 } else layer
             }
         )
-    }
-
-    fun cycleTextCase(): TextCaseMode {
-        val nextMode = when (lastAppliedCaseMode) {
-            null -> TextCaseMode.LOWERCASE
-            TextCaseMode.LOWERCASE -> TextCaseMode.UPPERCASE
-            TextCaseMode.UPPERCASE -> TextCaseMode.TITLE_CASE
-            TextCaseMode.TITLE_CASE -> TextCaseMode.LOWERCASE
-        }
-        lastAppliedCaseMode = nextMode
-
-        val selId = _document.value.selectedLayerId
-        val selected = findLayerRecursive(_document.value.layers, selId)
-        if (isTextToolCompatible(selected) && selId != null) {
-            commitChange { doc ->
-                doc.copy(
-                    layers = mapLayerRecursive(doc.layers, selId) { target ->
-                        mapLeafLayersWithinTarget(target) { layer ->
-                            if (layer is TextLayer && !layer.locked) {
-                                val transformed = TextCaseTransformer.apply(layer.text, nextMode)
-                                layer.copy(
-                                    text = transformed,
-                                    name = transformed.take(14).ifBlank { "Text" },
-                                    textCaseMode = nextMode
-                                )
-                            } else layer
-                        }
-                    }
-                )
-            }
-        } else {
-            _draftText.value = TextCaseTransformer.apply(_draftText.value, nextMode)
-        }
-        return nextMode
-    }
-
-    fun applyTextCaseMode(mode: TextCaseMode) {
-        val selId = _document.value.selectedLayerId ?: return
-        val selected = findLayerRecursive(_document.value.layers, selId)
-        val repText = representativeTextLayer(selected) ?: return
-        if (isTextToolCompatible(selected)) {
-            val togglingOff = repText.textCaseMode == mode
-            lastAppliedCaseMode = if (togglingOff) null else mode
-            commitChange { doc ->
-                doc.copy(
-                    layers = mapLayerRecursive(doc.layers, selId) { target ->
-                        mapLeafLayersWithinTarget(target) { layer ->
-                            if (layer is TextLayer && !layer.locked) {
-                                if (togglingOff) {
-                                    val restored = layer.preCaseText ?: layer.text
-                                    layer.copy(
-                                        text = restored,
-                                        name = restored.take(14).ifBlank { "Text" },
-                                        textCaseMode = null,
-                                        preCaseText = null
-                                    )
-                                } else {
-                                    val baseText = layer.preCaseText ?: layer.text
-                                    val transformed = TextCaseTransformer.apply(baseText, mode)
-                                    layer.copy(
-                                        text = transformed,
-                                        name = transformed.take(14).ifBlank { "Text" },
-                                        textCaseMode = mode,
-                                        preCaseText = baseText
-                                    )
-                                }
-                            } else layer
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    fun toggleTextAlignment(option: TextAlignOption) {
-        updateSelectedTextLayer { layer ->
-            val currentActive = layer.explicitAlign ?: layer.align.takeIf { it != TextAlignOption.CENTER }
-            if (currentActive == option) {
-                layer.copy(align = TextAlignOption.CENTER, explicitAlign = null)
-            } else {
-                layer.copy(align = option, explicitAlign = option)
-            }
-        }
-    }
-
-    fun toggleSpacingEnabled(enabled: Boolean? = null) {
-        val selId = _document.value.selectedLayerId
-        val selected = findLayerRecursive(_document.value.layers, selId)
-        if (selId == null || !isTextToolCompatible(selected)) {
-            updateDraftStyle { it.copy(spacingEnabled = enabled ?: !it.spacingEnabled) }
-            return
-        }
-        updateSelectedTextLayer { layer ->
-            layer.copy(spacingEnabled = enabled ?: !layer.spacingEnabled)
-        }
-    }
-
-    fun resetSelectedSpacing() {
-        val selId = _document.value.selectedLayerId
-        val selected = findLayerRecursive(_document.value.layers, selId)
-        if (selId == null || !isTextToolCompatible(selected)) {
-            updateDraftStyle {
-                it.copy(letterSpacing = 0f, wordSpacing = 0f, spacingEnabled = true)
-            }
-            return
-        }
-        updateSelectedTextLayer { layer ->
-            layer.copy(letterSpacing = 0f, wordSpacing = 0f, spacingEnabled = true)
-        }
     }
 
     private fun ensurePhotoLayerSelected(): ImageLayer? {
@@ -1938,19 +1668,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         deltaXNorm: Float,
         deltaYNorm: Float,
         scaleFactor: Float,
-        rotationDelta: Float,
-        stretchXFactor: Float = 1f,
-        stretchYFactor: Float = 1f
+        rotationDelta: Float
     ) {
         val locks = _transformLocks.value
         val effDx = if (locks.positionLocked) 0f else deltaXNorm
         val effDy = if (locks.positionLocked) 0f else deltaYNorm
         val effScaleFactor = if (locks.zoomLocked) 1f else scaleFactor
         val effRotDelta = if (locks.rotationLocked) 0f else rotationDelta
-        val effStretchX = if (locks.stretchLocked) 1f else stretchXFactor
-        val effStretchY = if (locks.stretchLocked) 1f else stretchYFactor
 
-        if (effDx == 0f && effDy == 0f && effScaleFactor == 1f && effRotDelta == 0f && effStretchX == 1f && effStretchY == 1f) {
+        if (effDx == 0f && effDy == 0f && effScaleFactor == 1f && effRotDelta == 0f) {
             return
         }
         val targetLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
@@ -1985,8 +1711,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         offsetXNorm = nextX,
                         offsetYNorm = nextY,
                         scale = safeScale,
-                        stretchX = (layer.stretchX * effStretchX).coerceAtLeast(0.15f),
-                        stretchY = (layer.stretchY * effStretchY).coerceAtLeast(0.15f),
                         rotationDeg = nextRot
                     ).withEffectToggles(fitSnapshot = null)
                     val transformed = if (isTopLevel) clampLayerOffsetToCanvas(rawTransformed) else rawTransformed
@@ -2072,8 +1796,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val rad = Math.toRadians((-parent.rotationDeg).toDouble())
             val cosR = cos(rad).toFloat()
             val sinR = sin(rad).toFloat()
-            val psx = (parent.scale * parent.stretchX).let { if (abs(it) < 1e-4f) 1e-4f else it }
-            val psy = (parent.scale * parent.stretchY).let { if (abs(it) < 1e-4f) 1e-4f else it }
+            val psx = parent.scale.let { if (abs(it) < 1e-4f) 1e-4f else it }
+            val psy = parent.scale.let { if (abs(it) < 1e-4f) 1e-4f else it }
 
             val rfx = (focalPxX * cosR - focalPxY * sinR) / psx
             val rfy = (focalPxX * sinR + focalPxY * cosR) / psy
@@ -2150,75 +1874,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return normalizeAngle180(angle - target)
     }
 
-    fun transformLayerAnchoredStretch(
-        layerId: String,
-        signX: Float,
-        signY: Float,
-        screenLocalDeltaX: Float,
-        screenLocalDeltaY: Float,
-        boxWpx: Float,
-        boxHpx: Float,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        anchorOffsetLocalX: Float = 0f,
-        anchorOffsetLocalY: Float = 0f
-    ) {
-        if (_transformLocks.value.stretchLocked) return
-        val targetLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        if (targetLayer.locked) return
-        val isTopLevel = _document.value.layers.any { it.id == layerId }
-        beginTransformTransaction()
-        _document.value = _document.value.copy(
-            layers = mapLayerRecursive(_document.value.layers, layerId) { layer ->
-                if (layer.locked) return@mapLayerRecursive layer
-                val stretched = computeAnchoredStretchTransform(
-                    layer = layer,
-                    signX = signX,
-                    signY = signY,
-                    screenLocalDeltaX = screenLocalDeltaX,
-                    screenLocalDeltaY = screenLocalDeltaY,
-                    boxWpx = boxWpx,
-                    boxHpx = boxHpx,
-                    canvasWpx = canvasWpx,
-                    canvasHpx = canvasHpx,
-                    anchorOffsetLocalX = anchorOffsetLocalX,
-                    anchorOffsetLocalY = anchorOffsetLocalY
-                )
-                if (isTopLevel) clampLayerOffsetToCanvas(stretched) else stretched
-            }
-        )
-    }
-
-    fun updateSelectedLayerStretchTransient(stretchX: Float, stretchY: Float) {
-        if (_transformLocks.value.stretchLocked) return
-        val selId = _document.value.selectedLayerId ?: return
-        val target = findLayerRecursive(_document.value.layers, selId) ?: return
-        if (target.locked) return
-        beginTransformTransaction()
-        val nextSx = stretchX.coerceIn(0.15f, 8f)
-        val nextSy = stretchY.coerceIn(0.15f, 8f)
-        _document.value = _document.value.copy(
-            layers = mapLayerRecursive(_document.value.layers, selId) { l ->
-                if (l.locked) l else l.withBaseTransform(stretchX = nextSx, stretchY = nextSy)
-            }
-        )
-    }
-
-    fun resetSelectedLayerStretch() {
-        if (_transformLocks.value.stretchLocked) return
-        val selId = _document.value.selectedLayerId ?: return
-        val target = findLayerRecursive(_document.value.layers, selId) ?: return
-        if (target.locked) return
-        endTransformTransaction()
-        commitChange { doc ->
-            doc.copy(
-                layers = mapLayerRecursive(doc.layers, selId) { l ->
-                    if (l.locked) l else l.withBaseTransform(stretchX = 1f, stretchY = 1f)
-                }
-            )
-        }
-    }
-
     fun updateSelectedTextWrapWidthTransient(
         layerId: String,
         signX: Float,
@@ -2248,7 +1903,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val maxWrapNorm = (maxWrapPx / safeCanvasW).coerceIn(minWrapNorm, 0.92f)
 
         val isCenteredReflow = signX == 0f
-        val scaleXEff = (targetLayer.scale * targetLayer.stretchX).coerceAtLeast(0.05f)
+        val scaleXEff = targetLayer.scale.coerceAtLeast(0.05f)
         val rawCurrentWrapPx = targetLayer.wrapWidthNorm?.let { it * safeCanvasW } ?: maxWrapPx
         val currentWrapWpx = rawCurrentWrapPx.coerceIn(minWrapPx, maxWrapPx)
         val deltaBoxPx = if (isCenteredReflow) {
@@ -2296,22 +1951,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         offsetYNorm = layer.offsetYNorm + dyCanvasPx / safeCanvasH
                     )
                     if (isTopLevel) clampLayerOffsetToCanvas(updated) else updated
-                } else layer
-            }
-        )
-    }
-
-    fun updateTextLetterSpacingTransient(layerId: String, deltaEm: Float) {
-        val targetLayer = findLayerRecursive(_document.value.layers, layerId) as? TextLayer ?: return
-        if (targetLayer.locked) return
-        beginTransformTransaction()
-        _document.value = _document.value.copy(
-            layers = mapLayerRecursive(_document.value.layers, layerId) { layer ->
-                if (layer is TextLayer && !layer.locked) {
-                    layer.copy(
-                        letterSpacing = (layer.letterSpacing + deltaEm).coerceAtLeast(-0.08f),
-                        spacingEnabled = true
-                    )
                 } else layer
             }
         )
@@ -2762,9 +2401,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun scaleSelectedLayer3DTransient(
-        scaleFactor: Float? = null,
-        stretchXFactor: Float? = null,
-        stretchYFactor: Float? = null
+        scaleFactor: Float? = null
     ) {
         val selId = _document.value.selectedLayerId ?: return
         val existing = findLayerRecursive(_document.value.layers, selId) ?: return
@@ -2775,9 +2412,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             layers = mapLayerRecursive(_document.value.layers, selId) { layer ->
                 if (layer.locked) layer else {
                     val updated = layer.withBaseTransform(
-                        scale = if (scaleFactor != null) (layer.scale * scaleFactor).coerceIn(0.002f, 200f) else layer.scale,
-                        stretchX = if (stretchXFactor != null) (layer.stretchX * stretchXFactor).coerceIn(0.15f, 8f) else layer.stretchX,
-                        stretchY = if (stretchYFactor != null) (layer.stretchY * stretchYFactor).coerceIn(0.15f, 8f) else layer.stretchY
+                        scale = if (scaleFactor != null) (layer.scale * scaleFactor).coerceIn(0.002f, 200f) else layer.scale
                     )
                     if (isTopLevel) clampLayerOffsetToCanvas(updated) else updated
                 }
@@ -2797,7 +2432,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             .withExtraTransforms(transform3D = layer.transform3D.copy(positionZ = 0f))
                         1 -> layer.withBaseTransform(rotationDeg = 0f)
                             .withExtraTransforms(transform3D = layer.transform3D.copy(rotationXDeg = 0f, rotationYDeg = 0f))
-                        2 -> layer.withBaseTransform(scale = 1f, stretchX = 1f, stretchY = 1f)
+                        2 -> layer.withBaseTransform(scale = 1f)
                         3 -> layer.withExtraTransforms(transform3D = layer.transform3D.copy(skewXDeg = 0f, skewYDeg = 0f))
                         else -> layer
                     }
@@ -2895,8 +2530,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         uB = maxOf(uB, cy + cb.bottom)
                     }
                     if (uL.isFinite() && uR > uL && uT.isFinite() && uB > uT) {
-                        val sx = target.scale * target.stretchX * if (target.flipHorizontal) -1f else 1f
-                        val sy = target.scale * target.stretchY * if (target.flipVertical) -1f else 1f
+                        val sx = target.scale * if (target.flipHorizontal) -1f else 1f
+                        val sy = target.scale * if (target.flipVertical) -1f else 1f
                         val rad = Math.toRadians(target.rotationDeg.toDouble())
                         val cosR = cos(rad).toFloat()
                         val sinR = sin(rad).toFloat()
@@ -2978,8 +2613,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             transform3D = target.transform3D
         )
 
-        val sx = target.scale * target.stretchX
-        val sy = target.scale * target.stretchY
+        val sx = target.scale
+        val sy = target.scale
         val rad = Math.toRadians(target.rotationDeg.toDouble())
         val cosR = cos(rad).toFloat()
         val sinR = sin(rad).toFloat()
@@ -3038,8 +2673,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         offsetXNorm = 0f,
                         offsetYNorm = 0f,
                         scale = 1f,
-                        stretchX = 1f,
-                        stretchY = 1f,
                         rotationDeg = 0f
                     ).withExtraTransforms(transform3D = Layer3DTransform())
                 }
@@ -3247,18 +2880,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         commitChange { current -> createGroupFromSelection(current, layerIds) }
         _isMultiSelectMode.value = false
-    }
-
-    fun flipLayerHorizontal(layerId: String) {
-        val target = findLayerRecursive(_document.value.layers, layerId) ?: return
-        if (target.locked) return
-        commitChange { doc ->
-            doc.copy(
-                layers = mapLayerRecursive(doc.layers, layerId) { layer ->
-                    layer.withBaseTransform(flipHorizontal = !layer.flipHorizontal)
-                }
-            )
-        }
     }
 
     fun flipLayerVertical(layerId: String) {
@@ -3697,7 +3318,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isAllFilesAccessGranted = true
             )
             if (_universalImportState.value.isVisible) {
-                refreshUniversalFileListingOnly()
+                refreshUniversalImportBrowser()
             }
         } else {
             if (wasGranted) {
@@ -3713,9 +3334,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _universalImportState.value = _universalImportState.value.copy(
                 isAllFilesAccessGranted = false
             )
-            if (_universalImportState.value.isVisible && prevState.isGranted) {
-                refreshUniversalFileListingOnly()
-            }
         }
     }
 
@@ -3762,7 +3380,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeUniversalImport() {
         if (_universalImportState.value.isImporting) return
-        universalFileListJob?.cancel()
         _universalImportState.value = _universalImportState.value.copy(
             isVisible = false,
             selectedItemIds = emptySet(),
@@ -3788,100 +3405,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             importContext = prev.context,
             isAllFilesAccessGranted = prev.isAllFilesAccessGranted
         )
-        val comparator = when (order) {
-            ArchiveSortOrder.NEW -> compareByDescending<ImportableFileItem> { it.modifiedAtMillis }
-                .thenBy { it.displayName.lowercase(java.util.Locale.ROOT) }
-            ArchiveSortOrder.OLD -> compareBy<ImportableFileItem> { it.modifiedAtMillis }
-                .thenBy { it.displayName.lowercase(java.util.Locale.ROOT) }
-        }
         _universalImportState.value = prev.copy(
             sortOrder = order,
             archiveItems = reSortedSnap.archives,
             fontItems = reSortedSnap.fonts,
-            fileListing = prev.fileListing.copy(
-                files = prev.fileListing.files.sortedWith(comparator)
-            ),
             statusMessage = null,
             isErrorStatus = false
         )
-    }
-
-    fun navigateToUniversalDirectory(directory: ImportableDirectoryNode) {
-        val prev = _universalImportState.value
-        val updatedCrumbs = prev.fileListing.breadcrumbs + directory
-        _universalImportState.value = prev.copy(
-            fileListing = prev.fileListing.copy(
-                currentDirectory = directory,
-                breadcrumbs = updatedCrumbs
-            ),
-            statusMessage = null,
-            isErrorStatus = false
-        )
-        refreshUniversalFileListingOnly()
-    }
-
-    fun navigateToUniversalBreadcrumb(index: Int) {
-        val prev = _universalImportState.value
-        val nextCrumbs = if (index < 0) emptyList() else prev.fileListing.breadcrumbs.take(index + 1)
-        _universalImportState.value = prev.copy(
-            fileListing = prev.fileListing.copy(
-                currentDirectory = nextCrumbs.lastOrNull(),
-                breadcrumbs = nextCrumbs
-            ),
-            statusMessage = null,
-            isErrorStatus = false
-        )
-        refreshUniversalFileListingOnly()
-    }
-
-    fun navigateUpUniversalDirectory(): Boolean {
-        val prev = _universalImportState.value
-        if (prev.fileListing.breadcrumbs.isEmpty()) return false
-        val nextCrumbs = prev.fileListing.breadcrumbs.dropLast(1)
-        _universalImportState.value = prev.copy(
-            fileListing = prev.fileListing.copy(
-                currentDirectory = nextCrumbs.lastOrNull(),
-                breadcrumbs = nextCrumbs
-            ),
-            statusMessage = null,
-            isErrorStatus = false
-        )
-        refreshUniversalFileListingOnly()
-        return true
-    }
-
-    private fun refreshUniversalFileListingOnly() {
-        universalFileListJob?.cancel()
-        val snapshotState = _universalImportState.value
-        universalFileListJob = viewModelScope.launch {
-            val listing = withContext(Dispatchers.IO) {
-                universalStorageBrowser.listFileDirectory(
-                    targetDirectory = snapshotState.fileListing.currentDirectory,
-                    breadcrumbs = snapshotState.fileListing.breadcrumbs,
-                    importContext = snapshotState.context,
-                    sortOrder = snapshotState.sortOrder
-                )
-            }
-            _universalImportState.value = _universalImportState.value.copy(
-                fileListing = listing
-            )
-        }
     }
 
     private fun loadHistoryAndIncrementalScanIfNeeded() {
         universalScanJob?.cancel()
         universalScanJob = viewModelScope.launch {
-            val snapshotState = _universalImportState.value
-            val (savedHistory, meta, listing) = withContext(Dispatchers.IO) {
+            val (savedHistory, meta) = withContext(Dispatchers.IO) {
                 val history = scanHistoryRepository.loadSavedHistory()
                 val scanMeta = scanHistoryRepository.getScanMetadata()
-                val dirListing = universalStorageBrowser.listFileDirectory(
-                    targetDirectory = snapshotState.fileListing.currentDirectory,
-                    breadcrumbs = snapshotState.fileListing.breadcrumbs,
-                    importContext = snapshotState.context,
-                    sortOrder = snapshotState.sortOrder
-                )
-                Triple(history, scanMeta, dirListing)
+                history to scanMeta
             }
 
             cachedScanHistory.value = savedHistory
@@ -3895,8 +3434,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _universalImportState.value = latestStateAfterLoad.copy(
                 isAllFilesAccessGranted = savedSnap.isAllFilesAccessGranted,
                 archiveItems = savedSnap.archives,
-                fontItems = savedSnap.fonts,
-                fileListing = listing
+                fontItems = savedSnap.fonts
             )
 
             val needsInitialScan = !meta.hasCompletedInitialScan
@@ -3930,39 +3468,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshUniversalImportBrowser() {
         universalScanJob?.cancel()
-        val snapshotState = _universalImportState.value
         universalScanJob = viewModelScope.launch {
             _universalImportState.value = _universalImportState.value.copy(isScanning = true)
-            val result = withContext(Dispatchers.IO) {
+            val scanResult = withContext(Dispatchers.IO) {
                 val meta = scanHistoryRepository.getScanMetadata()
-                val scanResult = if (!meta.hasCompletedInitialScan) {
+                if (!meta.hasCompletedInitialScan) {
                     universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
                 } else {
                     universalStorageBrowser.scanIncrementalAndMerge(scanHistoryRepository)
                 }
-                val listing = universalStorageBrowser.listFileDirectory(
-                    targetDirectory = snapshotState.fileListing.currentDirectory,
-                    breadcrumbs = snapshotState.fileListing.breadcrumbs,
-                    importContext = snapshotState.context,
-                    sortOrder = snapshotState.sortOrder
-                )
-                scanResult to listing
             }
-            cachedScanHistory.value = result.first.allItems
+            cachedScanHistory.value = scanResult.allItems
             val currentState = _universalImportState.value
             val mergedSnap = universalStorageBrowser.buildSnapshotFromItems(
-                items = result.first.allItems,
+                items = scanResult.allItems,
                 sortOrder = currentState.sortOrder,
                 importContext = currentState.context,
-                isAllFilesAccessGranted = result.first.isAllFilesAccessGranted
+                isAllFilesAccessGranted = scanResult.isAllFilesAccessGranted
             )
             _universalImportState.value = currentState.copy(
                 isScanning = false,
                 isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
                 archiveItems = mergedSnap.archives,
                 fontItems = mergedSnap.fonts,
-                grantedSafFolderCount = mergedSnap.grantedSafFolderCount,
-                fileListing = result.second
+                grantedSafFolderCount = mergedSnap.grantedSafFolderCount
             )
         }
     }
@@ -4053,7 +3582,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val catalog = LinkedHashMap<String, ImportableFileItem>().apply {
             state.archiveItems.forEach { put(it.id, it) }
             state.fontItems.forEach { put(it.id, it) }
-            state.fileListing.files.forEach { put(it.id, it) }
         }
         val selectedItems = state.selectedItemIds.mapNotNull { catalog[it] }
         if (selectedItems.isEmpty()) {
@@ -4081,7 +3609,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isErrorStatus = false
             )
 
-            val allowedExts = ImportableFileKind.allowedFileTabExtensions(importContext)
+            val allowedExts = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS + ImportableFileKind.STRICT_FONT_EXTENSIONS
             val resolved = withContext(Dispatchers.IO) {
                 var skipped = 0
                 val items = mutableListOf<ImportableFileItem>()
@@ -4703,8 +4231,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val layerOffsetX = existingLayer?.offsetXNorm ?: 0f
         val layerOffsetY = existingLayer?.offsetYNorm ?: 0f
         val layerScale = existingLayer?.scale ?: fullCanvasDrawScale(bmp.width, bmp.height)
-        val layerStretchX = existingLayer?.stretchX ?: 1f
-        val layerStretchY = existingLayer?.stretchY ?: 1f
         val layerRotDeg = existingLayer?.rotationDeg ?: 0f
         val flipH = existingLayer?.flipHorizontal ?: false
         val flipV = existingLayer?.flipVertical ?: false
@@ -4715,8 +4241,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val rx = (dx * cos(rad) - dy * sin(rad)).toFloat()
         val ry = (dx * sin(rad) + dy * cos(rad)).toFloat()
 
-        val effSx = (layerScale * layerStretchX).coerceAtLeast(0.01f) * if (flipH) -1f else 1f
-        val effSy = (layerScale * layerStretchY).coerceAtLeast(0.01f) * if (flipV) -1f else 1f
+        val effSx = layerScale.coerceAtLeast(0.01f) * if (flipH) -1f else 1f
+        val effSy = layerScale.coerceAtLeast(0.01f) * if (flipV) -1f else 1f
         val lx = rx / effSx
         val ly = ry / effSy
 
@@ -4736,8 +4262,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val baseUnit = minOf(vpW, vpH)
         val boxWpx = if (imgRatio >= 1f) baseUnit * 0.85f else baseUnit * 0.85f * imgRatio
         val layerScale = existingLayer?.scale ?: fullCanvasDrawScale(bmp.width, bmp.height)
-        val layerStretchX = existingLayer?.stretchX ?: 1f
-        val renderedLayerWidthOnScreen = (boxWpx * abs(layerScale * layerStretchX)).coerceAtLeast(1f)
+        val renderedLayerWidthOnScreen = (boxWpx * abs(layerScale)).coerceAtLeast(1f)
         val relScreenRatio = vpW / renderedLayerWidthOnScreen
         val longEdgeScale = maxOf(bmp.width, bmp.height) / 1080f
         return (longEdgeScale * relScreenRatio).coerceIn(0.15f, 8f)
@@ -5350,10 +4875,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val effStretchX = layer.stretchX.coerceIn(0.15f, 4f)
-        val effStretchY = layer.stretchY.coerceIn(0.15f, 4f)
-        val dispNomW = (nomW * effStretchX).coerceAtLeast(24f)
-        val dispNomH = (nomH * effStretchY).coerceAtLeast(24f)
+        val dispNomW = nomW.coerceAtLeast(24f)
+        val dispNomH = nomH.coerceAtLeast(24f)
         val padW = dispNomW * EraserEngine.MASK_PAD_RATIO
         val padH = dispNomH * EraserEngine.MASK_PAD_RATIO
         val renderScale = (1800f / maxOf(padW, padH).coerceAtLeast(1f)).coerceIn(0.35f, 4.0f)
@@ -5363,7 +4886,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outBmp)
         canvas.translate(outW * 0.5f, outH * 0.5f)
-        canvas.scale(actualRenderScale * effStretchX, actualRenderScale * effStretchY)
+        canvas.scale(actualRenderScale, actualRenderScale)
 
         fun drawImageUnmaskedOrMasked(
             imgLayer: ImageLayer,
@@ -5859,8 +5382,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     targetCanvas.translate(node.offsetXNorm * vpW, node.offsetYNorm * vpH)
                     targetCanvas.rotate(node.rotationDeg)
                     targetCanvas.scale(
-                        node.scale * node.stretchX * if (node.flipHorizontal) -1f else 1f,
-                        node.scale * node.stretchY * if (node.flipVertical) -1f else 1f
+                        node.scale * if (node.flipHorizontal) -1f else 1f,
+                        node.scale * if (node.flipVertical) -1f else 1f
                     )
                     when (node) {
                         is ImageLayer -> drawImageIntoTarget(targetCanvas, node, childAlpha)
@@ -6098,10 +5621,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val meshBounds = LayerTransformMatrix.computeMeshBoundingBox(nomW, nomH, layer.transform3D)
-        val effStretchX = layer.stretchX.coerceIn(0.15f, 4f)
-        val effStretchY = layer.stretchY.coerceIn(0.15f, 4f)
-        val dispW = (meshBounds.width.coerceAtLeast(24f) * effStretchX).coerceAtLeast(24f)
-        val dispH = (meshBounds.height.coerceAtLeast(24f) * effStretchY).coerceAtLeast(24f)
+        val dispW = meshBounds.width.coerceAtLeast(24f)
+        val dispH = meshBounds.height.coerceAtLeast(24f)
         val renderScale = (1600f / maxOf(dispW, dispH).coerceAtLeast(1f)).coerceIn(0.35f, 4.0f)
         val outW = (dispW * renderScale).roundToInt().coerceIn(32, 2048)
         val outH = (dispH * renderScale).roundToInt().coerceIn(32, 2048)
@@ -6112,8 +5633,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val canvas = Canvas(outBmp)
         canvas.translate(outW * 0.5f, outH * 0.5f)
         canvas.scale(
-            (if (layer.flipHorizontal) -1f else 1f) * actualScaleX * effStretchX,
-            (if (layer.flipVertical) -1f else 1f) * actualScaleY * effStretchY
+            (if (layer.flipHorizontal) -1f else 1f) * actualScaleX,
+            (if (layer.flipVertical) -1f else 1f) * actualScaleY
         )
         canvas.translate(-(meshBounds.minX + meshBounds.width * 0.5f), -(meshBounds.minY + meshBounds.height * 0.5f))
 
@@ -6379,8 +5900,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     targetCanvas.translate(node.offsetXNorm * vpW, node.offsetYNorm * vpH)
                     targetCanvas.rotate(node.rotationDeg)
                     targetCanvas.scale(
-                        node.scale * node.stretchX * if (node.flipHorizontal) -1f else 1f,
-                        node.scale * node.stretchY * if (node.flipVertical) -1f else 1f
+                        node.scale * if (node.flipHorizontal) -1f else 1f,
+                        node.scale * if (node.flipVertical) -1f else 1f
                     )
                     when (node) {
                         is ImageLayer -> {
@@ -6751,58 +6272,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 layers = mutable,
                 selectedLayerId = transformedChildren.lastOrNull()?.id,
                 selectionOrder = newIds
-            )
-        }
-
-        /**
-         * Anchored One-Side Edge Stretch:
-         * Dragging edge (signX, signY) changes ONLY the corresponding width/height and shifts
-         * center along the rotated local axis by half the size change so the opposite edge stays pinned!
-         */
-        fun computeAnchoredStretchTransform(
-            layer: EditorLayer,
-            signX: Float,
-            signY: Float,
-            screenLocalDeltaX: Float,
-            screenLocalDeltaY: Float,
-            boxWpx: Float,
-            boxHpx: Float,
-            canvasWpx: Float,
-            canvasHpx: Float,
-            anchorOffsetLocalX: Float = 0f,
-            anchorOffsetLocalY: Float = 0f
-        ): EditorLayer {
-            val safeCanvasW = canvasWpx.coerceAtLeast(1f)
-            val safeCanvasH = canvasHpx.coerceAtLeast(1f)
-            val oldDispW = (boxWpx * layer.scale * layer.stretchX).coerceAtLeast(8f)
-            val oldDispH = (boxHpx * layer.scale * layer.stretchY).coerceAtLeast(8f)
-
-            var nextStretchX = layer.stretchX
-            if (signX != 0f) {
-                val desiredNewW = (oldDispW + screenLocalDeltaX * signX).coerceAtLeast(12f)
-                nextStretchX = (layer.stretchX * (desiredNewW / oldDispW)).coerceIn(0.15f, 8f)
-            }
-
-            var nextStretchY = layer.stretchY
-            if (signY != 0f) {
-                val desiredNewH = (oldDispH + screenLocalDeltaY * signY).coerceAtLeast(12f)
-                nextStretchY = (layer.stretchY * (desiredNewH / oldDispH)).coerceIn(0.15f, 8f)
-            }
-
-            // Pin the opposite edge/corner relative to graphicsLayer center (accounts for offset crops/drawings)
-            val oppLocalX = anchorOffsetLocalX - signX * (boxWpx * 0.5f)
-            val oppLocalY = anchorOffsetLocalY - signY * (boxHpx * 0.5f)
-            val shiftLocalX = if (signX != 0f) -oppLocalX * layer.scale * (nextStretchX - layer.stretchX) else 0f
-            val shiftLocalY = if (signY != 0f) -oppLocalY * layer.scale * (nextStretchY - layer.stretchY) else 0f
-            val rad = Math.toRadians(layer.rotationDeg.toDouble())
-            val dxCanvasPx = (shiftLocalX * cos(rad) - shiftLocalY * sin(rad)).toFloat()
-            val dyCanvasPx = (shiftLocalX * sin(rad) + shiftLocalY * cos(rad)).toFloat()
-
-            return layer.withBaseTransform(
-                offsetXNorm = layer.offsetXNorm + dxCanvasPx / safeCanvasW,
-                offsetYNorm = layer.offsetYNorm + dyCanvasPx / safeCanvasH,
-                stretchX = nextStretchX,
-                stretchY = nextStretchY
             )
         }
     }

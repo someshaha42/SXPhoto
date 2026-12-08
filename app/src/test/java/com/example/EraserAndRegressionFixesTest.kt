@@ -110,7 +110,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -168,7 +167,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -197,13 +195,13 @@ class EraserAndRegressionFixesTest {
             drawerBounds.bottom.value <= bottomDockBounds.top.value + 1f
         )
         assertTrue(
-            "Layers drawer ($drawerBounds) must widen left enough for 5 buttons while leaving scrim/canvas strip on the left ($rootBounds)",
-            drawerBounds.left.value > rootBounds.left.value + 32f && drawerWidth.value >= 250f
+            "Layers drawer ($drawerBounds) must stay compact without extra space while leaving scrim/canvas strip on the left ($rootBounds)",
+            drawerBounds.left.value > rootBounds.left.value + 32f && drawerWidth.value in 185f..210f
         )
 
-        // All 5 inline row buttons (Duplicate, Flip H, Hide, Lock, Delete) are displayed side-by-side
+        // All 4 inline row buttons (Duplicate, Hide, Lock, Delete) are displayed side-by-side without Flip H
         composeRule.onNodeWithTag("drawer_duplicate_$firstId").assertIsDisplayed()
-        composeRule.onNodeWithTag("drawer_flip_h_$firstId").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_flip_h_$firstId").assertDoesNotExist()
         composeRule.onNodeWithTag("drawer_hide_$firstId").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer_lock_$firstId").assertIsDisplayed()
 
@@ -231,7 +229,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -369,7 +366,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -432,7 +428,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -500,7 +495,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = {}
                 )
             }
@@ -599,7 +593,6 @@ class EraserAndRegressionFixesTest {
                 EditorScreen(
                     viewModel = vm,
                     onNavigateBack = {},
-                    onPickPhotosDirect = {},
                     onOpenFontLibrary = { showSheet.value = true }
                 )
                 if (showSheet.value) {
@@ -683,7 +676,6 @@ class EraserAndRegressionFixesTest {
                     EditorScreen(
                         viewModel = vm,
                         onNavigateBack = {},
-                        onPickPhotosDirect = {},
                         onOpenFontLibrary = {}
                     )
                 }
@@ -817,7 +809,6 @@ class EraserAndRegressionFixesTest {
                     EditorScreen(
                         viewModel = vm,
                         onNavigateBack = {},
-                        onPickPhotosDirect = {},
                         onOpenFontLibrary = {}
                     )
                 }

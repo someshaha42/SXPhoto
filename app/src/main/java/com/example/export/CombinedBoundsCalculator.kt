@@ -176,8 +176,8 @@ object CombinedBoundsCalculator {
         layerMatrix.preTranslate(cx, cy)
         layerMatrix.preRotate(layer.rotationDeg)
         layerMatrix.preScale(
-            layer.scale * layer.stretchX * if (layer.flipHorizontal) -1f else 1f,
-            layer.scale * layer.stretchY * if (layer.flipVertical) -1f else 1f
+            layer.scale * if (layer.flipHorizontal) -1f else 1f,
+            layer.scale * if (layer.flipVertical) -1f else 1f
         )
 
         val cumulativeScale = (layer.scale * parentScale).coerceAtLeast(0.05f)
@@ -541,8 +541,8 @@ object CombinedBoundsCalculator {
                         val baseU = boundsResult.worldSpace.baseUnit
                         val drawW = if (imgRatio >= 1f) baseU * 0.85f else baseU * 0.85f * imgRatio
                         val drawH = if (imgRatio >= 1f) baseU * 0.85f / imgRatio else baseU * 0.85f
-                        val worldDrawW = (drawW * cumulativeScale * layer.stretchX).coerceAtLeast(1f)
-                        val worldDrawH = (drawH * cumulativeScale * layer.stretchY).coerceAtLeast(1f)
+                        val worldDrawW = (drawW * cumulativeScale).coerceAtLeast(1f)
+                        val worldDrawH = (drawH * cumulativeScale).coerceAtLeast(1f)
                         val d = max(srcCropW / worldDrawW, srcCropH / worldDrawH)
                         maxPhotoDensity = max(maxPhotoDensity, d)
                     }
