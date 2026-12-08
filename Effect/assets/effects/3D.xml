@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<effect
+    name="3D"
+    desc="Extrudes depth, perspective taper, stacked shadow, and edge rim highlights."
+    category="effects"
+    tab="Outline"
+    thumb="thumbnails/3D.png">
+
+    <params>
+        <selector
+            id="threeDType"
+            label="3D Type"
+            default="EXTRUDE"
+            style="chips"
+            testTagPrefix="outline_3d_type">
+            <choice label="Oblique" value="EXTRUDE" />
+            <choice label="Perspective" value="PERSPECTIVE" />
+            <choice label="3D Shadow" value="SHADOW_3D" />
+            <choice label="Stacked" value="STACKED" />
+        </selector>
+
+        <slider
+            id="threeDDepth"
+            label="Depth"
+            default="20.0"
+            min="0.0"
+            max="60.0"
+            step="0.5"
+            format="percent"
+            testTag="outline_3d_depth_slider" />
+
+        <slider
+            id="threeDAngleDeg"
+            label="Angle"
+            default="52.0"
+            min="0.0"
+            max="360.0"
+            wrapPeriod="360.0"
+            step="1.0"
+            format="degrees"
+            presets="45,90,135,225,315"
+            presetTagPrefix="outline_3d_angle_preset"
+            testTag="outline_3d_angle_slider" />
+
+        <slider
+            id="threeDDarken"
+            label="Darken"
+            default="0.25"
+            min="0.0"
+            max="1.0"
+            step="0.01"
+            format="percent"
+            testTag="outline_3d_darken_slider" />
+
+        <selector
+            id="threeDColorMode"
+            label="Shadow Color"
+            default="AUTO"
+            style="chips"
+            equalWidth="true"
+            testTagPrefix="outline_3d_color_mode">
+            <choice label="Auto" value="AUTO" />
+            <choice label="Color" value="SOLID" />
+            <choice label="2-Color Mix" value="GRADIENT" />
+        </selector>
+
+        <tip
+            text="Auto-darkens your layer color or texture smoothly across the 3D depth."
+            visibleWhen="threeDColorMode==AUTO" />
+
+        <gradientPreview
+            id="threeDGradientPreview"
+            startParam="threeDColorArgb"
+            endParam="threeDGradientEndArgb"
+            visibleWhen="threeDColorMode==GRADIENT"
+            testTag="outline_3d_gradient_preview" />
+
+        <color
+            id="threeDColorArgb"
+            label=""
+            default="#FF1A1A1A"
+            alpha="true"
+            visibleWhen="threeDColorMode==SOLID"
+            eyedropperTarget="OUTLINE_3D_COLOR"
+            testTagPrefix="outline_color" />
+
+        <color
+            id="threeDColorArgb"
+            label="Mix Color 1 (Front)"
+            smallLabel="true"
+            default="#FF1A1A1A"
+            alpha="true"
+            visibleWhen="threeDColorMode==GRADIENT"
+            eyedropperTarget="OUTLINE_3D_COLOR"
+            testTagPrefix="outline_color" />
+
+        <color
+            id="threeDGradientEndArgb"
+            label="Mix Color 2 (Back)"
+            smallLabel="true"
+            default="#FF0A3D91"
+            alpha="true"
+            visibleWhen="threeDColorMode==GRADIENT"
+            eyedropperTarget="OUTLINE_3D_GRADIENT_END"
+            testTagPrefix="outline_3d_mix_color" />
+
+        <slider
+            id="threeDPerspective"
+            label="Perspective Taper"
+            default="0.40"
+            min="0.0"
+            max="1.0"
+            step="0.01"
+            format="percent"
+            visibleWhen="threeDType==PERSPECTIVE"
+            testTag="outline_3d_perspective_slider" />
+
+        <slider
+            id="threeDOpacity"
+            label="Opacity"
+            default="1.0"
+            min="0.0"
+            max="1.0"
+            step="0.01"
+            format="percent"
+            testTag="outline_3d_opacity_slider" />
+
+        <slider
+            id="threeDBlur"
+            label="Softness"
+            default="0.0"
+            min="0.0"
+            max="24.0"
+            step="0.25"
+            format="percent"
+            testTag="outline_3d_blur_slider" />
+
+        <slider
+            id="threeDRimWidth"
+            label="Edge Rim"
+            default="0.0"
+            min="0.0"
+            max="14.0"
+            step="0.2"
+            format="percent"
+            testTag="outline_3d_rim_slider" />
+
+        <color
+            id="threeDRimColorArgb"
+            label="Rim Color"
+            smallLabel="true"
+            default="#FF000000"
+            alpha="true"
+            visibleWhen="threeDRimWidth&gt;0.2"
+            eyedropperTarget="OUTLINE_3D_RIM"
+            testTagPrefix="outline_3d_rim_color" />
+
+        <action
+            id="reset_all"
+            type="reset"
+            label="Reset 3D"
+            testTag="outline_3d_reset_button" />
+    </params>
+
+    <processing engine="native" operation="extrude_3d" zOrder="behind_outline" />
+
+</effect>

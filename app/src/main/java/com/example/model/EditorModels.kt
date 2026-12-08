@@ -480,6 +480,13 @@ data class LayerAccentStyle(
 }
 
 @Serializable
+data class AppliedXmlEffect(
+    val effectName: String,
+    val enabled: Boolean = true,
+    val params: Map<String, String> = emptyMap()
+)
+
+@Serializable
 data class LayerEffectStyle(
     val strokeColorArgb: Long = 0xFFFFFFFFL,
     val strokeWidth: Float = 0f,
@@ -488,9 +495,14 @@ data class LayerEffectStyle(
     val glowSpread: Float = 26f,
     val glowSize: Float = 20f,
     val accent: LayerAccentStyle = LayerAccentStyle(),
-    val preset: TextStylePreset = TextStylePreset.NONE
+    val preset: TextStylePreset = TextStylePreset.NONE,
+    val xmlEffects: List<AppliedXmlEffect> = emptyList()
 ) {
-    fun hasEffects(): Boolean = strokeWidth > 0.01f || glowEnabled || accent.isEnabled() || preset != TextStylePreset.NONE
+    fun hasEffects(): Boolean = strokeWidth > 0.01f ||
+        glowEnabled ||
+        accent.isEnabled() ||
+        preset != TextStylePreset.NONE ||
+        xmlEffects.any { it.enabled }
 }
 
 @Serializable
@@ -641,6 +653,9 @@ sealed interface EditorLayer {
 
     val effectiveLiveCrop: ImageCropRect
         get() = if (cropEnabled) liveCrop else ImageCropRect()
+
+    val xmlEffects: List<AppliedXmlEffect>
+        get() = effectStyle.xmlEffects
 
     fun withBaseTransform(
         offsetXNorm: Float = this.offsetXNorm,
@@ -806,7 +821,8 @@ data class TextLayer(
     override val fillStyle: LayerFillStyle = LayerFillStyle(),
     override val cropEnabled: Boolean = true,
     override val fitSnapshot: CanvasFitSnapshot? = null,
-    override val eraseMaskUri: String? = null
+    override val eraseMaskUri: String? = null,
+    override val xmlEffects: List<AppliedXmlEffect> = emptyList()
 ) : EditorLayer {
     override val effectStyle: LayerEffectStyle
         get() = LayerEffectStyle(
@@ -817,7 +833,8 @@ data class TextLayer(
             glowSpread = glowSpread,
             glowSize = glowSize,
             accent = accent,
-            preset = preset
+            preset = preset,
+            xmlEffects = xmlEffects
         )
 
     override fun withBaseTransform(
@@ -866,7 +883,8 @@ data class TextLayer(
         glowSpread = effectStyle.glowSpread,
         glowSize = effectStyle.glowSize,
         accent = effectStyle.accent,
-        preset = effectStyle.preset
+        preset = effectStyle.preset,
+        xmlEffects = effectStyle.xmlEffects
     )
 
     override fun withEffectToggles(

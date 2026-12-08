@@ -117,6 +117,28 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         }
     }
 
+    var pendingThumbnailEffect by remember { mutableStateOf<com.example.effects.XmlEffectDefinition?>(null) }
+
+    // Multi-file XML & PNG effect importer for Outline Tab -> Effects
+    val xmlEffectImportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importXmlEffectsFromUris(uris)
+        }
+    }
+
+    // Photo/PNG picker to attach or replace thumbnail on an imported XML effect
+    val xmlThumbPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = PickVisualMedia()
+    ) { uri ->
+        val target = pendingThumbnailEffect
+        pendingThumbnailEffect = null
+        if (uri != null && target != null) {
+            viewModel.attachXmlEffectThumbnailFromUri(target, uri)
+        }
+    }
+
     // Android 16 All Files Access settings launcher
     val allFilesAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = StartActivityForResult()
@@ -206,6 +228,15 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     },
                     onPickBackgroundImageDirect = {
                         bgImagePickerLauncher.launch(
+                            PickVisualMediaRequest(PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onImportXmlEffectsDirect = {
+                        xmlEffectImportLauncher.launch(arrayOf("*/*"))
+                    },
+                    onAttachXmlThumbnailDirect = { effect ->
+                        pendingThumbnailEffect = effect
+                        xmlThumbPickerLauncher.launch(
                             PickVisualMediaRequest(PickVisualMedia.ImageOnly)
                         )
                     },

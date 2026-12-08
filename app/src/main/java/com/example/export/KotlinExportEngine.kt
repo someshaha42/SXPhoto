@@ -1323,7 +1323,11 @@ class KotlinExportEngine(private val context: Context) {
                                     (maxRawBleed * (effPx / 36f) * texScale).roundToInt().coerceIn(0, 640)
                                 }
                             }
-                            val totalBleed = max(glowBleed, accentBleed)
+                            val xmlBleed = com.example.effects.XmlEffectRuntimeEngine.computeRequiredBleedPx(
+                                layer.xmlEffects,
+                                effectScale = resolutionFactor.coerceIn(0.8f, 8f)
+                            )
+                            val totalBleed = max(max(glowBleed, accentBleed), xmlBleed)
                             val fullTexW = (texW + totalBleed * 2).coerceAtMost(MAX_EFFECT_TEX_DIM)
                             val fullTexH = (texH + totalBleed * 2).coerceAtMost(MAX_EFFECT_TEX_DIM)
                             val textBmp = Bitmap.createBitmap(fullTexW, fullTexH, Bitmap.Config.ARGB_8888)

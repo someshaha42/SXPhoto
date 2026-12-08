@@ -1,6 +1,7 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Canvas
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,29 +9,38 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -42,24 +52,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.effects.XmlEffectControlSpec
+import com.example.effects.XmlEffectDefinition
+import com.example.effects.XmlEffectSource
+import com.example.effects.XmlSelectorStyle
+import com.example.effects.XmlValueFormat
+import com.example.model.AppliedXmlEffect
 import com.example.model.EditorLayer
 import com.example.model.LayerAccentMode
 import com.example.model.LayerAccentStyle
@@ -68,7 +80,7 @@ import com.example.model.ThreeDStyleType
 import com.example.ui.EyedropperTarget
 import com.example.ui.StudioViewModel
 import com.example.ui.theme.MinimalistRoyalBlue
-import com.example.ui.theme.StudioAzure
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioStyleTheme
 import com.example.ui.theme.neumorphicRaised
@@ -78,38 +90,35 @@ import com.example.ui.theme.studioTextButtonColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private const val DEFAULT_OUTLINE_WIDTH = 6f
-private const val DEFAULT_OUTLINE_BG_SIZE = 12f
-private const val DEFAULT_OUTLINE_BG_CORNER = 14f
-
-private val OUTLINE_CARD_GRID_MODES = listOf(
-    LayerAccentMode.OUTLINE,
-    LayerAccentMode.BACKGROUND,
-    LayerAccentMode.THREE_D,
-    LayerAccentMode.SHADOW
+private data class DynamicPaletteRequest(
+    val paramId: String,
+    val initialArgb: Long
 )
-
-private val QUICK_ANGLE_PRESETS = listOf(45f, 90f, 135f, 225f, 315f)
-
-private enum class OutlinePaletteTarget {
-    ACCENT,
-    THREE_D_COLOR_1,
-    THREE_D_COLOR_2,
-    THREE_D_RIM,
-    SHADOW
-}
 
 @Composable
 fun OutlineToolPanel(
     selectedLayer: EditorLayer?,
+    xmlEffects: List<XmlEffectDefinition> = emptyList(),
     draftAccent: LayerAccentStyle? = null,
     activeDetailMode: LayerAccentMode? = null,
+    activeXmlEffect: XmlEffectDefinition? = null,
+    draftXmlEffects: List<AppliedXmlEffect> = emptyList(),
+    xmlEffectDiagnostics: Map<String, String> = emptyMap(),
+    onOpenXmlEffectDetail: (XmlEffectDefinition) -> Unit = {},
     onOpenEffectDetail: (LayerAccentMode, (LayerAccentStyle, LayerAccentMode) -> LayerAccentStyle) -> Unit = { _, _ -> },
     onCloseEffectDetail: () -> Unit = {},
     onToggleEffectOpacity: (LayerAccentMode) -> Unit = {},
+    onToggleXmlEffectOpacity: (XmlEffectDefinition) -> Unit = {},
     onApplyEffect: (LayerAccentMode) -> Unit = {},
+    onApplyXmlEffect: (XmlEffectDefinition) -> Unit = {},
     onUpdateDraftAccent: ((LayerAccentStyle) -> LayerAccentStyle) -> Unit = {},
-    onLaunchEyedropper: (EyedropperTarget) -> Unit
+    onUpdateXmlParam: (effectName: String, paramId: String, value: String) -> Unit = { _, _, _ -> },
+    onResetXmlEffect: (XmlEffectDefinition) -> Unit = {},
+    onImportEffectsClick: () -> Unit = {},
+    onAttachThumbnailClick: (XmlEffectDefinition) -> Unit = {},
+    onDeleteImportedEffect: (XmlEffectDefinition) -> Unit = {},
+    onLaunchEyedropper: (EyedropperTarget) -> Unit = {},
+    onLaunchXmlEyedropper: (effectName: String, paramId: String) -> Unit = { _, _ -> }
 ) {
     if (selectedLayer == null) {
         Box(
@@ -119,7 +128,7 @@ fun OutlineToolPanel(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Select a text or photo layer to edit outline styles.",
+                text = "Select a text or photo layer to edit effects and outline styles.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -127,18 +136,37 @@ fun OutlineToolPanel(
         return
     }
 
-    val stageAccent: ((LayerAccentStyle) -> LayerAccentStyle) -> Unit = { updater ->
-        onUpdateDraftAccent(updater)
+    val context = LocalContext.current
+    val repoEffects = remember(xmlEffects, context) {
+        if (xmlEffects.isNotEmpty()) {
+            xmlEffects.filter { it.tab.equals("Outline", ignoreCase = true) }
+        } else {
+            // Fallback discovery if panel is mounted standalone without external state injection
+            com.example.effects.XmlEffectRepository(context)
+                .effectsForTab("Outline")
+        }
     }
 
     val layerAccent = StudioViewModel.representativeAccentStyle(selectedLayer)
     val currentAccent = draftAccent ?: layerAccent
-    val activeUiMode = when (activeDetailMode) {
-        LayerAccentMode.REVERSE_OUTLINE -> LayerAccentMode.OUTLINE
-        LayerAccentMode.REVERSE_BACKGROUND -> LayerAccentMode.BACKGROUND
-        else -> activeDetailMode
+    val layerXmls = StudioViewModel.representativeXmlEffects(selectedLayer)
+    val effectiveXmls = draftXmlEffects.ifEmpty { layerXmls }
+
+    // Resolve active XML definition even when opened via legacy LayerAccentMode hook
+    val resolvedActiveEffect: XmlEffectDefinition? = remember(activeXmlEffect, activeDetailMode, repoEffects) {
+        activeXmlEffect ?: activeDetailMode?.let { mode ->
+            val canon = when (mode) {
+                LayerAccentMode.REVERSE_OUTLINE -> LayerAccentMode.OUTLINE
+                LayerAccentMode.REVERSE_BACKGROUND -> LayerAccentMode.BACKGROUND
+                else -> mode
+            }
+            repoEffects.firstOrNull { it.builtInOutlineMode == canon }
+        }
     }
-    var activePaletteTarget by remember(selectedLayer.id) { mutableStateOf<OutlinePaletteTarget?>(null) }
+
+    var paletteRequest by remember(selectedLayer.id, resolvedActiveEffect?.fileName) {
+        mutableStateOf<DynamicPaletteRequest?>(null)
+    }
 
     Column(
         modifier = Modifier
@@ -147,48 +175,104 @@ fun OutlineToolPanel(
             .testTag("outline_tool_panel"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        val isSupportedOutlineTabMode = activeUiMode == LayerAccentMode.OUTLINE ||
-            activeUiMode == LayerAccentMode.BACKGROUND ||
-            activeUiMode == LayerAccentMode.THREE_D ||
-            activeUiMode == LayerAccentMode.SHADOW
+        if (resolvedActiveEffect == null) {
+            // Section Header + Import Button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Effects",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
 
-        if (activeUiMode == null || !isSupportedOutlineTabMode) {
-            // 2x2 OutlineModeCard Grid: Outline, Background, 3D, Shadow
+                OutlinedButton(
+                    onClick = onImportEffectsClick,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = studioOutlinedButtonColors(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("outline_import_effect_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Import XML Effect",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Import",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Dynamic 2-column XML Effect Grid (Built-in XMLs + Imported XMLs)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("outline_mode_card_grid"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OUTLINE_CARD_GRID_MODES.chunked(2).forEach { rowModes ->
+                repoEffects.chunked(2).forEach { rowEffects ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        rowModes.forEach { mode ->
-                            val isSelected = layerAccent.isEffectActive(mode)
-                            OutlineModeCard(
-                                mode = mode,
+                        rowEffects.forEach { effect ->
+                            val builtInMode = effect.builtInOutlineMode
+                            val isSelected = if (builtInMode != null) {
+                                layerAccent.isEffectActive(builtInMode)
+                            } else {
+                                layerXmls.any { it.effectName.equals(effect.name, ignoreCase = true) && it.enabled }
+                            }
+                            XmlEffectCard(
+                                effect = effect,
                                 selected = isSelected,
                                 onClick = {
-                                    onOpenEffectDetail(mode, ::applyTabDefaults)
+                                    if (builtInMode != null) {
+                                        onOpenXmlEffectDetail(effect)
+                                    } else {
+                                        onOpenXmlEffectDetail(effect)
+                                    }
                                 },
+                                onDelete = if (effect.source == XmlEffectSource.IMPORTED) {
+                                    { onDeleteImportedEffect(effect) }
+                                } else null,
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        repeat(2 - rowModes.size) {
+                        repeat(2 - rowEffects.size) {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
         } else {
-            val modeTitle = when (activeUiMode) {
-                LayerAccentMode.BACKGROUND -> "Background"
-                LayerAccentMode.THREE_D -> "3D"
-                LayerAccentMode.SHADOW -> "Shadow"
-                else -> "Outline"
+            val builtInMode = resolvedActiveEffect.builtInOutlineMode
+            val appliedDraft = effectiveXmls.firstOrNull {
+                it.effectName.equals(resolvedActiveEffect.name, ignoreCase = true)
             }
+            val currentParams = remember(resolvedActiveEffect, currentAccent, appliedDraft) {
+                if (builtInMode != null) {
+                    XmlEffectDefinition.accentToParamMap(resolvedActiveEffect, currentAccent)
+                } else {
+                    resolvedActiveEffect.resolveAppliedParams(appliedDraft)
+                }
+            }
+            val isEnabled = if (builtInMode != null) {
+                currentAccent.isEffectActive(builtInMode)
+            } else {
+                appliedDraft?.enabled ?: true
+            }
+            val diagnosticWarning = xmlEffectDiagnostics[resolvedActiveEffect.fileName]
 
             Column(
                 modifier = Modifier
@@ -196,6 +280,7 @@ fun OutlineToolPanel(
                     .testTag("outline_detail_controls"),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Detail Header Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,7 +303,7 @@ fun OutlineToolPanel(
                             )
                         }
                         Text(
-                            text = modeTitle,
+                            text = resolvedActiveEffect.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -230,13 +315,16 @@ fun OutlineToolPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val isCurrentModeEnabled = currentAccent.isEffectActive(activeUiMode)
                         EffectTogglePill(
-                            enabled = isCurrentModeEnabled,
+                            enabled = isEnabled,
                             prefixLabel = "Opacity",
                             tag = "outline_effect_toggle_switch",
                             onToggle = {
-                                onToggleEffectOpacity(activeUiMode)
+                                if (builtInMode != null) {
+                                    onToggleEffectOpacity(builtInMode)
+                                } else {
+                                    onToggleXmlEffectOpacity(resolvedActiveEffect)
+                                }
                             }
                         )
 
@@ -245,7 +333,13 @@ fun OutlineToolPanel(
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(MinimalistRoyalBlue)
-                                .clickable(onClick = { onApplyEffect(activeUiMode) })
+                                .clickable(onClick = {
+                                    if (builtInMode != null) {
+                                        onApplyEffect(builtInMode)
+                                    } else {
+                                        onApplyXmlEffect(resolvedActiveEffect)
+                                    }
+                                })
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                                 .semantics { contentDescription = "Apply" }
                                 .testTag("outline_effect_apply_button"),
@@ -263,205 +357,646 @@ fun OutlineToolPanel(
                     }
                 }
 
-                when (activeUiMode) {
-                    LayerAccentMode.OUTLINE -> {
-                        SmoothHorizontalSliderRow(
-                            label = "Thickness",
-                            value = currentAccent.outlineWidth.coerceIn(0f, 28f),
-                            maxValue = 28f,
-                            sliderTag = "outline_thickness_slider",
-                            onValueChange = { w ->
-                                stageAccent { prev ->
-                                    val clamped = w.coerceIn(0f, 28f)
-                                    val updated = prev.copy(
-                                        mode = LayerAccentMode.OUTLINE,
-                                        outlineWidth = clamped
-                                    )
-                                    if (clamped > 0.05f && !updated.isEffectActive(LayerAccentMode.OUTLINE)) {
-                                        updated.withEffectEnabled(LayerAccentMode.OUTLINE, true)
+                if (resolvedActiveEffect.source == XmlEffectSource.IMPORTED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onAttachThumbnailClick(resolvedActiveEffect) },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = studioOutlinedButtonColors(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("outline_xml_attach_thumb_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = "Set Effect Thumbnail",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Thumbnail PNG",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onDeleteImportedEffect(resolvedActiveEffect) },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = studioOutlinedButtonColors(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("outline_xml_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete Imported Effect",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Remove",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (!diagnosticWarning.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StudioAmber.copy(alpha = 0.14f))
+                            .border(1.dp, StudioAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("outline_xml_diagnostic_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = "Effect Diagnostic",
+                            tint = StudioAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = diagnosticWarning,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // Dynamic XML Control Rendering
+                val updateParamValue: (String, String, XmlEffectControlSpec?) -> Unit = { paramId, rawValue, spec ->
+                    if (builtInMode != null) {
+                        onUpdateDraftAccent { prev ->
+                            applyBuiltInXmlParamChange(
+                                prev = prev,
+                                builtInMode = builtInMode,
+                                paramId = paramId,
+                                newValue = rawValue,
+                                sliderSpec = spec as? XmlEffectControlSpec.SliderSpec
+                            )
+                        }
+                    } else {
+                        onUpdateXmlParam(resolvedActiveEffect.name, paramId, rawValue)
+                    }
+                }
+
+                val performResetAll: () -> Unit = {
+                    if (builtInMode != null) {
+                        onUpdateDraftAccent { prev ->
+                            prev.resetEffectTab(builtInMode) { base ->
+                                XmlEffectDefinition.applyBuiltInXmlDefaults(resolvedActiveEffect, base)
+                            }
+                        }
+                    } else {
+                        onResetXmlEffect(resolvedActiveEffect)
+                    }
+                }
+
+                if (resolvedActiveEffect.controls.isEmpty()) {
+                    Text(
+                        text = resolvedActiveEffect.description.ifBlank { "No adjustable parameters defined in XML." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    resolvedActiveEffect.controls.forEach { spec ->
+                        if (XmlEffectDefinition.evaluateVisibleWhen(spec.visibleWhen, currentParams)) {
+                            DynamicXmlControlItem(
+                                effect = resolvedActiveEffect,
+                                spec = spec,
+                                currentParams = currentParams,
+                                onValueChange = { paramId, newVal ->
+                                    updateParamValue(paramId, newVal, spec)
+                                },
+                                onResetAll = performResetAll,
+                                onOpenPalette = { paramId, argb ->
+                                    paletteRequest = DynamicPaletteRequest(paramId, argb)
+                                },
+                                onTriggerEyedropper = { colorSpec ->
+                                    val mappedTarget = colorSpec.eyedropperTargetName?.let { name ->
+                                        runCatching { EyedropperTarget.valueOf(name) }.getOrNull()
+                                    }
+                                    if (builtInMode != null && mappedTarget != null) {
+                                        onLaunchEyedropper(mappedTarget)
                                     } else {
-                                        updated
+                                        onLaunchXmlEyedropper(resolvedActiveEffect.name, colorSpec.id)
                                     }
                                 }
-                            },
-                            onCommit = {}
-                        )
-
-                        Text(
-                            text = "Color",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        OutlineColorSwatchesRow(
-                            selectedArgb = currentAccent.accentColorArgb,
-                            tagPrefix = "outline_color",
-                            onOpenPalette = { activePaletteTarget = OutlinePaletteTarget.ACCENT },
-                            onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.FILTER_ACCENT) },
-                            onSelectColor = { c ->
-                                stageAccent { it.copy(accentColorArgb = c) }
-                            }
-                        )
-                    }
-
-                    LayerAccentMode.BACKGROUND, LayerAccentMode.REVERSE_BACKGROUND -> {
-                        SmoothHorizontalSliderRow(
-                            label = "Radius",
-                            value = currentAccent.bgCornerRadius.coerceIn(0f, 48f),
-                            maxValue = 48f,
-                            sliderTag = "outline_bg_radius_slider",
-                            onValueChange = { r ->
-                                stageAccent { prev ->
-                                    prev.copy(
-                                        mode = LayerAccentMode.BACKGROUND,
-                                        bgCornerRadius = r.coerceIn(0f, 48f),
-                                        bgPadding = prev.bgPadding.coerceIn(0f, 48f),
-                                        bgPaddingLeft = null,
-                                        bgPaddingRight = null,
-                                        bgPaddingTop = null,
-                                        bgPaddingBottom = null
-                                    )
-                                }
-                            },
-                            onCommit = {}
-                        )
-
-                        BackgroundSizeSliderRow(
-                            value = currentAccent.bgPadding,
-                            onValueChange = { nextSize ->
-                                stageAccent { prev ->
-                                    prev.copy(
-                                        mode = LayerAccentMode.BACKGROUND,
-                                        bgPadding = nextSize.coerceIn(0f, 48f),
-                                        bgPaddingLeft = null,
-                                        bgPaddingRight = null,
-                                        bgPaddingTop = null,
-                                        bgPaddingBottom = null
-                                    )
-                                }
-                            },
-                            onReset = {
-                                stageAccent { prev ->
-                                    prev.copy(
-                                        mode = LayerAccentMode.BACKGROUND,
-                                        bgPadding = DEFAULT_OUTLINE_BG_SIZE,
-                                        bgPaddingLeft = null,
-                                        bgPaddingRight = null,
-                                        bgPaddingTop = null,
-                                        bgPaddingBottom = null
-                                    )
-                                }
-                            },
-                            onCommit = {}
-                        )
-
-                        Text(
-                            text = "Color",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        OutlineColorSwatchesRow(
-                            selectedArgb = currentAccent.accentColorArgb,
-                            tagPrefix = "outline_color",
-                            onOpenPalette = { activePaletteTarget = OutlinePaletteTarget.ACCENT },
-                            onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.FILTER_ACCENT) },
-                            onSelectColor = { c ->
-                                stageAccent { it.copy(accentColorArgb = c) }
-                            }
-                        )
-                    }
-
-                    LayerAccentMode.THREE_D -> {
-                        ThreeDControlsSection(
-                            accent = currentAccent,
-                            onUpdateAccent = { updater ->
-                                stageAccent { prev ->
-                                    updater(prev).copy(mode = LayerAccentMode.THREE_D)
-                                }
-                            },
-                            onCommit = {},
-                            onOpenPalette = { target -> activePaletteTarget = target },
-                            onLaunchEyedropper = onLaunchEyedropper
-                        )
-                    }
-
-                    LayerAccentMode.SHADOW -> {
-                        SmoothHorizontalSliderRow(
-                            label = "Thickness",
-                            value = currentAccent.shadowThickness.coerceIn(0f, 40f),
-                            maxValue = 40f,
-                            sliderTag = "outline_shadow_thickness_slider",
-                            onValueChange = { th ->
-                                stageAccent { prev ->
-                                    prev.copy(
-                                        mode = LayerAccentMode.SHADOW,
-                                        shadowThickness = th.coerceIn(0f, 40f)
-                                    )
-                                }
-                            },
-                            onCommit = {}
-                        )
-
-                        SmoothHorizontalSliderRow(
-                            label = "Distance",
-                            value = currentAccent.shadowDistance.coerceIn(0f, 60f),
-                            maxValue = 60f,
-                            sliderTag = "outline_shadow_distance_slider",
-                            onValueChange = { dist ->
-                                stageAccent { prev ->
-                                    prev.copy(
-                                        mode = LayerAccentMode.SHADOW,
-                                        shadowDistance = dist.coerceIn(0f, 60f)
-                                    )
-                                }
-                            },
-                            onCommit = {}
-                        )
-
-                        Text(
-                            text = "Color",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        OutlineColorSwatchesRow(
-                            selectedArgb = currentAccent.shadowColorArgb,
-                            tagPrefix = "outline_shadow_color",
-                            onOpenPalette = { activePaletteTarget = OutlinePaletteTarget.SHADOW },
-                            onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.OUTLINE_SHADOW_COLOR) },
-                            onSelectColor = { c ->
-                                stageAccent { it.copy(shadowColorArgb = c) }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    val paletteTarget = activePaletteTarget
-    if (paletteTarget != null) {
-        val initialSeed = when (paletteTarget) {
-            OutlinePaletteTarget.ACCENT -> currentAccent.accentColorArgb
-            OutlinePaletteTarget.THREE_D_COLOR_1 -> currentAccent.threeDColorArgb
-            OutlinePaletteTarget.THREE_D_COLOR_2 -> currentAccent.threeDGradientEndArgb
-            OutlinePaletteTarget.THREE_D_RIM -> currentAccent.threeDRimColorArgb
-            OutlinePaletteTarget.SHADOW -> currentAccent.shadowColorArgb
-        }
+    val activePalette = paletteRequest
+    if (activePalette != null) {
         ColorPalettePickerDialog(
-            initialArgb = initialSeed,
+            initialArgb = activePalette.initialArgb,
             onColorSelected = { chosenArgb ->
-                stageAccent { prev ->
-                    when (paletteTarget) {
-                        OutlinePaletteTarget.ACCENT -> prev.copy(accentColorArgb = chosenArgb)
-                        OutlinePaletteTarget.THREE_D_COLOR_1 -> prev.copy(threeDColorArgb = chosenArgb)
-                        OutlinePaletteTarget.THREE_D_COLOR_2 -> prev.copy(threeDGradientEndArgb = chosenArgb)
-                        OutlinePaletteTarget.THREE_D_RIM -> prev.copy(threeDRimColorArgb = chosenArgb)
-                        OutlinePaletteTarget.SHADOW -> prev.copy(shadowColorArgb = chosenArgb)
+                val resolvedEffect = resolvedActiveEffect
+                if (resolvedEffect != null) {
+                    val builtInMode = resolvedEffect.builtInOutlineMode
+                    val formatted = XmlEffectDefinition.formatArgbHex(chosenArgb)
+                    if (builtInMode != null) {
+                        onUpdateDraftAccent { prev ->
+                            applyBuiltInXmlParamChange(
+                                prev = prev,
+                                builtInMode = builtInMode,
+                                paramId = activePalette.paramId,
+                                newValue = formatted,
+                                sliderSpec = null
+                            )
+                        }
+                    } else {
+                        onUpdateXmlParam(resolvedEffect.name, activePalette.paramId, formatted)
                     }
                 }
-                activePaletteTarget = null
+                paletteRequest = null
             },
-            onDismiss = { activePaletteTarget = null }
+            onDismiss = { paletteRequest = null }
         )
+    }
+}
+
+@Composable
+private fun DynamicXmlControlItem(
+    effect: XmlEffectDefinition,
+    spec: XmlEffectControlSpec,
+    currentParams: Map<String, String>,
+    onValueChange: (paramId: String, value: String) -> Unit,
+    onResetAll: () -> Unit,
+    onOpenPalette: (paramId: String, initialArgb: Long) -> Unit,
+    onTriggerEyedropper: (XmlEffectControlSpec.ColorSpec) -> Unit
+) {
+    val styleColors = StudioStyleTheme.colors
+    when (spec) {
+        is XmlEffectControlSpec.SliderSpec -> {
+            val rawVal = (currentParams[spec.id]?.toFloatOrNull() ?: spec.defaultValue)
+                .let { v ->
+                    if (spec.wrapPeriod != null && spec.wrapPeriod > 0f) v
+                    else v.coerceIn(spec.minValue, spec.maxValue)
+                }
+            val sliderTag = spec.testTag ?: "xml_slider_${spec.id}"
+            val formatValueFn: (Float) -> String = { v ->
+                when (spec.format) {
+                    XmlValueFormat.DEGREES -> "${v.roundToInt()}°"
+                    XmlValueFormat.INTEGER -> "${v.roundToInt()}"
+                    XmlValueFormat.FLOAT -> String.format("%.2f", v)
+                    XmlValueFormat.PERCENT_DIRECT -> "${(v * 100f).roundToInt()}%"
+                    XmlValueFormat.PERCENT -> {
+                        val span = (spec.maxValue - spec.minValue).coerceAtLeast(0.0001f)
+                        "${(((v - spec.minValue) / span) * 100f).roundToInt().coerceIn(0, 100)}%"
+                    }
+                }
+            }
+            val span = spec.wrapPeriod ?: (spec.maxValue - spec.minValue).coerceAtLeast(1f)
+            val isAtDefault = abs(rawVal - spec.defaultValue) < maxOf(0.01f, span * 0.01f)
+            val trailingReset: (@Composable () -> Unit)? = if (spec.resetButton) {
+                {
+                    TextButton(
+                        onClick = { onValueChange(spec.id, spec.defaultValue.toString()) },
+                        enabled = !isAtDefault,
+                        colors = studioTextButtonColors(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag(spec.resetTestTag ?: "xml_reset_${spec.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = "Reset ${spec.label}",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(spec.resetLabel, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            } else null
+
+            InfiniteSliderRow(
+                label = spec.label,
+                value = rawVal,
+                onValueChange = { next ->
+                    val clamped = if (spec.wrapPeriod != null && spec.wrapPeriod > 0f) {
+                        next
+                    } else {
+                        next.coerceIn(spec.minValue, spec.maxValue)
+                    }
+                    onValueChange(spec.id, clamped.toString())
+                },
+                onValueChangeFinished = {},
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                wrapPeriod = spec.wrapPeriod,
+                sliderTag = sliderTag,
+                sensitivityPerFullSwipe = span,
+                formatValue = formatValueFn,
+                trailingHeaderContent = trailingReset
+            )
+
+            if (spec.presets.isNotEmpty()) {
+                val prefix = spec.presetTagPrefix ?: "xml_preset_${spec.id}"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    spec.presets.forEach { presetVal ->
+                        val selected = abs(rawVal - presetVal) < maxOf(0.05f, span * 0.006f)
+                        val chipLabel = when (spec.format) {
+                            XmlValueFormat.DEGREES -> "${presetVal.roundToInt()}°"
+                            XmlValueFormat.INTEGER -> "${presetVal.roundToInt()}"
+                            XmlValueFormat.PERCENT_DIRECT -> "${(presetVal * 100f).roundToInt()}%"
+                            XmlValueFormat.FLOAT -> if (presetVal % 1f == 0f) "${presetVal.toInt()}" else String.format("%.2f", presetVal)
+                            XmlValueFormat.PERCENT -> if (presetVal % 1f == 0f) "${presetVal.toInt()}" else String.format("%.2f", presetVal)
+                        }
+                        ThreeDPillChip(
+                            label = chipLabel,
+                            selected = selected,
+                            tag = "${prefix}_${if (presetVal % 1f == 0f) presetVal.roundToInt().toString() else presetVal.toString()}",
+                            onClick = { onValueChange(spec.id, presetVal.toString()) }
+                        )
+                    }
+                }
+            }
+        }
+
+        is XmlEffectControlSpec.SelectorSpec -> {
+            val selectedVal = currentParams[spec.id] ?: spec.defaultValue
+            val prefix = spec.testTagPrefix ?: "xml_selector_${spec.id}"
+            Text(
+                text = spec.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (spec.style == XmlSelectorStyle.DROPDOWN) {
+                var expanded by remember(spec.id, selectedVal) { mutableStateOf(false) }
+                val activeChoice = spec.choices.firstOrNull { it.value.equals(selectedVal, ignoreCase = true) }
+                    ?: spec.choices.firstOrNull()
+                Box {
+                    OutlinedButton(
+                        onClick = { expanded = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = studioOutlinedButtonColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag(prefix)
+                    ) {
+                        Text(
+                            text = activeChoice?.label ?: selectedVal,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Start
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Select ${spec.label}"
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false }
+                    ) {
+                        spec.choices.forEach { choice ->
+                            DropdownMenuItem(
+                                text = { Text(choice.label) },
+                                onClick = {
+                                    onValueChange(spec.id, choice.value)
+                                    expanded = false
+                                },
+                                modifier = Modifier.testTag("${prefix}_${choice.value.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            } else if (spec.equalWidth) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    spec.choices.forEach { choice ->
+                        val selected = selectedVal.equals(choice.value, ignoreCase = true)
+                        ThreeDPillChip(
+                            label = choice.label,
+                            selected = selected,
+                            tag = "${prefix}_${choice.value.lowercase()}",
+                            onClick = { onValueChange(spec.id, choice.value) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    spec.choices.forEach { choice ->
+                        val selected = selectedVal.equals(choice.value, ignoreCase = true)
+                        ThreeDPillChip(
+                            label = choice.label,
+                            selected = selected,
+                            tag = "${prefix}_${choice.value.lowercase()}",
+                            onClick = { onValueChange(spec.id, choice.value) }
+                        )
+                    }
+                }
+            }
+        }
+
+        is XmlEffectControlSpec.ColorSpec -> {
+            val selectedArgb = XmlEffectDefinition.parseArgbHex(currentParams[spec.id], spec.defaultArgb)
+            if (spec.label.isNotEmpty()) {
+                Text(
+                    text = spec.label,
+                    style = if (spec.smallLabel) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    fontWeight = if (spec.smallLabel) FontWeight.Medium else FontWeight.SemiBold,
+                    color = if (spec.smallLabel) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                )
+            }
+            OutlineColorSwatchesRow(
+                selectedArgb = selectedArgb,
+                tagPrefix = spec.testTagPrefix ?: "xml_color_${spec.id}",
+                onOpenPalette = { onOpenPalette(spec.id, selectedArgb) },
+                onLaunchEyedropper = { onTriggerEyedropper(spec) },
+                onSelectColor = { c -> onValueChange(spec.id, XmlEffectDefinition.formatArgbHex(c)) }
+            )
+        }
+
+        is XmlEffectControlSpec.SwitchSpec -> {
+            val checked = currentParams[spec.id]?.equals("true", ignoreCase = true) ?: spec.defaultValue
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = spec.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Switch(
+                    checked = checked,
+                    onCheckedChange = { onValueChange(spec.id, it.toString()) },
+                    modifier = Modifier.testTag(spec.testTag ?: "xml_switch_${spec.id}")
+                )
+            }
+        }
+
+        is XmlEffectControlSpec.PointSpec -> {
+            val parts = (currentParams[spec.id] ?: "${spec.defaultX},${spec.defaultY}")
+                .split(',').mapNotNull { it.trim().toFloatOrNull() }
+            val px = parts.getOrElse(0) { spec.defaultX }.coerceIn(spec.minValue, spec.maxValue)
+            val py = parts.getOrElse(1) { spec.defaultY }.coerceIn(spec.minValue, spec.maxValue)
+            val span = (spec.maxValue - spec.minValue).coerceAtLeast(1f)
+            Text(
+                text = spec.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            InfiniteSliderRow(
+                label = "${spec.label} X",
+                value = px,
+                onValueChange = { nx ->
+                    onValueChange(spec.id, "${nx.coerceIn(spec.minValue, spec.maxValue)},$py")
+                },
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                sliderTag = "${spec.testTag ?: "xml_point_${spec.id}"}_x",
+                sensitivityPerFullSwipe = span,
+                formatValue = { String.format("%.2f", it) }
+            )
+            InfiniteSliderRow(
+                label = "${spec.label} Y",
+                value = py,
+                onValueChange = { ny ->
+                    onValueChange(spec.id, "$px,${ny.coerceIn(spec.minValue, spec.maxValue)}")
+                },
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                sliderTag = "${spec.testTag ?: "xml_point_${spec.id}"}_y",
+                sensitivityPerFullSwipe = span,
+                formatValue = { String.format("%.2f", it) }
+            )
+        }
+
+        is XmlEffectControlSpec.XyzSpec -> {
+            val parts = (currentParams[spec.id] ?: "${spec.defaultX},${spec.defaultY},${spec.defaultZ}")
+                .split(',').mapNotNull { it.trim().toFloatOrNull() }
+            val vx = parts.getOrElse(0) { spec.defaultX }.coerceIn(spec.minValue, spec.maxValue)
+            val vy = parts.getOrElse(1) { spec.defaultY }.coerceIn(spec.minValue, spec.maxValue)
+            val vz = parts.getOrElse(2) { spec.defaultZ }.coerceIn(spec.minValue, spec.maxValue)
+            val span = (spec.maxValue - spec.minValue).coerceAtLeast(1f)
+            Text(
+                text = spec.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            InfiniteSliderRow(
+                label = "X",
+                value = vx,
+                onValueChange = { nx -> onValueChange(spec.id, "${nx.coerceIn(spec.minValue, spec.maxValue)},$vy,$vz") },
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                sliderTag = "${spec.testTag ?: "xml_xyz_${spec.id}"}_x",
+                sensitivityPerFullSwipe = span,
+                formatValue = { if (spec.isRotation) "${it.roundToInt()}°" else "${it.roundToInt()}" }
+            )
+            InfiniteSliderRow(
+                label = "Y",
+                value = vy,
+                onValueChange = { ny -> onValueChange(spec.id, "$vx,${ny.coerceIn(spec.minValue, spec.maxValue)},$vz") },
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                sliderTag = "${spec.testTag ?: "xml_xyz_${spec.id}"}_y",
+                sensitivityPerFullSwipe = span,
+                formatValue = { if (spec.isRotation) "${it.roundToInt()}°" else "${it.roundToInt()}" }
+            )
+            InfiniteSliderRow(
+                label = "Z",
+                value = vz,
+                onValueChange = { nz -> onValueChange(spec.id, "$vx,$vy,${nz.coerceIn(spec.minValue, spec.maxValue)}") },
+                minValue = spec.minValue,
+                maxValue = spec.maxValue,
+                sliderTag = "${spec.testTag ?: "xml_xyz_${spec.id}"}_z",
+                sensitivityPerFullSwipe = span,
+                formatValue = { if (spec.isRotation) "${it.roundToInt()}°" else "${it.roundToInt()}" }
+            )
+        }
+
+        is XmlEffectControlSpec.GradientPreviewSpec -> {
+            val c1 = XmlEffectDefinition.parseArgbHex(currentParams[spec.startParam], 0xFF1A1A1AL)
+            val c2 = XmlEffectDefinition.parseArgbHex(currentParams[spec.endParam], 0xFF0A3D91L)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(c1.toInt()), Color(c2.toInt()))
+                        )
+                    )
+                    .border(1.dp, styleColors.glassBorderSubtle, RoundedCornerShape(999.dp))
+                    .testTag(spec.testTag ?: "xml_gradient_${spec.id}")
+            )
+        }
+
+        is XmlEffectControlSpec.TipSpec -> {
+            Text(
+                text = spec.text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        is XmlEffectControlSpec.SectionSpec -> {
+            Text(
+                text = spec.text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        is XmlEffectControlSpec.ActionSpec -> {
+            OutlinedButton(
+                onClick = onResetAll,
+                shape = RoundedCornerShape(999.dp),
+                colors = studioOutlinedButtonColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag(spec.testTag ?: "xml_action_${spec.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = spec.label,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(spec.label, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+private fun applyBuiltInXmlParamChange(
+    prev: LayerAccentStyle,
+    builtInMode: LayerAccentMode,
+    paramId: String,
+    newValue: String,
+    sliderSpec: XmlEffectControlSpec.SliderSpec?
+): LayerAccentStyle {
+    return when (paramId) {
+        "outlineWidth" -> {
+            val w = (newValue.toFloatOrNull() ?: prev.outlineWidth).coerceIn(0f, 28f)
+            val updated = prev.copy(mode = LayerAccentMode.OUTLINE, outlineWidth = w)
+            val autoThreshold = sliderSpec?.autoEnableThreshold
+            if (autoThreshold != null && w > autoThreshold && !updated.isEffectActive(LayerAccentMode.OUTLINE)) {
+                updated.withEffectEnabled(LayerAccentMode.OUTLINE, true)
+            } else {
+                updated
+            }
+        }
+        "accentColorArgb" -> prev.copy(accentColorArgb = XmlEffectDefinition.parseArgbHex(newValue, prev.accentColorArgb))
+        "bgCornerRadius" -> prev.copy(
+            mode = LayerAccentMode.BACKGROUND,
+            bgCornerRadius = (newValue.toFloatOrNull() ?: prev.bgCornerRadius).coerceIn(0f, 48f),
+            bgPadding = prev.bgPadding.coerceIn(0f, 48f),
+            bgPaddingLeft = null,
+            bgPaddingRight = null,
+            bgPaddingTop = null,
+            bgPaddingBottom = null
+        )
+        "bgPadding" -> prev.copy(
+            mode = LayerAccentMode.BACKGROUND,
+            bgPadding = (newValue.toFloatOrNull() ?: prev.bgPadding).coerceIn(0f, 48f),
+            bgPaddingLeft = null,
+            bgPaddingRight = null,
+            bgPaddingTop = null,
+            bgPaddingBottom = null
+        )
+        "threeDType" -> {
+            val type = runCatching { ThreeDStyleType.valueOf(newValue) }.getOrNull() ?: prev.threeDType
+            prev.copy(mode = LayerAccentMode.THREE_D, threeDType = type)
+        }
+        "threeDColorMode" -> {
+            val cm = runCatching { ThreeDColorMode.valueOf(newValue) }.getOrNull() ?: prev.threeDColorMode
+            prev.copy(mode = LayerAccentMode.THREE_D, threeDColorMode = cm)
+        }
+        "threeDDepth" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDDepth = (newValue.toFloatOrNull() ?: prev.threeDDepth).coerceIn(0f, 60f)
+        )
+        "threeDAngleDeg" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDAngleDeg = newValue.toFloatOrNull() ?: prev.threeDAngleDeg
+        )
+        "threeDDarken" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDDarken = (newValue.toFloatOrNull() ?: prev.threeDDarken).coerceIn(0f, 1f)
+        )
+        "threeDColorArgb" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDColorArgb = XmlEffectDefinition.parseArgbHex(newValue, prev.threeDColorArgb)
+        )
+        "threeDGradientEndArgb" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDGradientEndArgb = XmlEffectDefinition.parseArgbHex(newValue, prev.threeDGradientEndArgb)
+        )
+        "threeDPerspective" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDPerspective = (newValue.toFloatOrNull() ?: prev.threeDPerspective).coerceIn(0f, 1f)
+        )
+        "threeDOpacity" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDOpacity = (newValue.toFloatOrNull() ?: prev.threeDOpacity).coerceIn(0f, 1f)
+        )
+        "threeDBlur" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDBlur = (newValue.toFloatOrNull() ?: prev.threeDBlur).coerceIn(0f, 24f)
+        )
+        "threeDRimWidth" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDRimWidth = (newValue.toFloatOrNull() ?: prev.threeDRimWidth).coerceIn(0f, 14f)
+        )
+        "threeDRimColorArgb" -> prev.copy(
+            mode = LayerAccentMode.THREE_D,
+            threeDRimColorArgb = XmlEffectDefinition.parseArgbHex(newValue, prev.threeDRimColorArgb)
+        )
+        "shadowThickness" -> prev.copy(
+            mode = LayerAccentMode.SHADOW,
+            shadowThickness = (newValue.toFloatOrNull() ?: prev.shadowThickness).coerceIn(0f, 40f)
+        )
+        "shadowDistance" -> prev.copy(
+            mode = LayerAccentMode.SHADOW,
+            shadowDistance = (newValue.toFloatOrNull() ?: prev.shadowDistance).coerceIn(0f, 60f)
+        )
+        "shadowColorArgb" -> prev.copy(
+            mode = LayerAccentMode.SHADOW,
+            shadowColorArgb = XmlEffectDefinition.parseArgbHex(newValue, prev.shadowColorArgb)
+        )
+        else -> prev.copy(mode = builtInMode)
     }
 }
 
@@ -503,296 +1038,6 @@ fun EffectTogglePill(
     }
 }
 
-
-
-
-
-
-@Composable
-private fun ThreeDControlsSection(
-    accent: LayerAccentStyle,
-    onUpdateAccent: ((LayerAccentStyle) -> LayerAccentStyle) -> Unit,
-    onCommit: () -> Unit,
-    onOpenPalette: (OutlinePaletteTarget) -> Unit,
-    onLaunchEyedropper: (EyedropperTarget) -> Unit
-) {
-    val styleColors = StudioStyleTheme.colors
-
-    // 1. 3D Shadow Type selector pills
-    Text(
-        text = "3D Type",
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        ThreeDStyleType.entries.forEach { styleType ->
-            val selected = accent.threeDType == styleType
-            ThreeDPillChip(
-                label = styleType.label,
-                selected = selected,
-                tag = "outline_3d_type_${styleType.name.lowercase()}",
-                onClick = {
-                    onUpdateAccent { it.copy(threeDType = styleType) }
-                    onCommit()
-                }
-            )
-        }
-    }
-
-    // 2. Depth slider (0%-100%)
-    InfiniteSliderRow(
-        label = "Depth",
-        value = accent.threeDDepth.coerceIn(0f, 60f),
-        onValueChange = { d -> onUpdateAccent { it.copy(threeDDepth = d.coerceIn(0f, 60f)) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 60f,
-        sliderTag = "outline_3d_depth_slider",
-        sensitivityPerFullSwipe = 60f,
-        formatValue = { "${((it / 60f) * 100f).roundToInt()}%" }
-    )
-
-    // 3. Angle slider + quick-direction chips
-    InfiniteSliderRow(
-        label = "Angle",
-        value = accent.threeDAngleDeg,
-        onValueChange = { a -> onUpdateAccent { it.copy(threeDAngleDeg = a) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 360f,
-        wrapPeriod = 360f,
-        sliderTag = "outline_3d_angle_slider",
-        sensitivityPerFullSwipe = 360f,
-        formatValue = { "${it.roundToInt()}°" }
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        QUICK_ANGLE_PRESETS.forEach { presetDeg ->
-            val selected = abs(accent.threeDAngleDeg - presetDeg) < 2f
-            ThreeDPillChip(
-                label = "${presetDeg.roundToInt()}°",
-                selected = selected,
-                tag = "outline_3d_angle_preset_${presetDeg.roundToInt()}",
-                onClick = {
-                    onUpdateAccent { it.copy(threeDAngleDeg = presetDeg) }
-                    onCommit()
-                }
-            )
-        }
-    }
-
-    // 4. Darken slider
-    InfiniteSliderRow(
-        label = "Darken",
-        value = accent.threeDDarken,
-        onValueChange = { dk -> onUpdateAccent { it.copy(threeDDarken = dk) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 1f,
-        sliderTag = "outline_3d_darken_slider",
-        sensitivityPerFullSwipe = 1f,
-        formatValue = { "${(it * 100f).roundToInt()}%" }
-    )
-
-    // 5. Color Mode selector (Auto / Solid Color / Gradient 2-Color Mixing)
-    Text(
-        text = "Shadow Color",
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        ThreeDColorMode.entries.forEach { mode ->
-            val selected = accent.threeDColorMode == mode
-            ThreeDPillChip(
-                label = if (mode == ThreeDColorMode.GRADIENT) "2-Color Mix" else mode.label,
-                selected = selected,
-                tag = "outline_3d_color_mode_${mode.name.lowercase()}",
-                onClick = {
-                    onUpdateAccent { it.copy(threeDColorMode = mode) }
-                    onCommit()
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-
-    when (accent.threeDColorMode) {
-        ThreeDColorMode.AUTO -> {
-            Text(
-                text = "Auto-darkens your layer color or texture smoothly across the 3D depth.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        ThreeDColorMode.SOLID -> {
-            OutlineColorSwatchesRow(
-                selectedArgb = accent.threeDColorArgb,
-                tagPrefix = "outline_color",
-                onOpenPalette = { onOpenPalette(OutlinePaletteTarget.THREE_D_COLOR_1) },
-                onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.OUTLINE_3D_COLOR) },
-                onSelectColor = { c ->
-                    onUpdateAccent { it.copy(threeDColorArgb = c) }
-                    onCommit()
-                }
-            )
-        }
-        ThreeDColorMode.GRADIENT -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(14.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(accent.threeDColorArgb.toInt()),
-                                Color(accent.threeDGradientEndArgb.toInt())
-                            )
-                        )
-                    )
-                    .border(1.dp, styleColors.glassBorderSubtle, RoundedCornerShape(999.dp))
-                    .testTag("outline_3d_gradient_preview")
-            )
-            Text(
-                text = "Mix Color 1 (Front)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlineColorSwatchesRow(
-                selectedArgb = accent.threeDColorArgb,
-                tagPrefix = "outline_color",
-                onOpenPalette = { onOpenPalette(OutlinePaletteTarget.THREE_D_COLOR_1) },
-                onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.OUTLINE_3D_COLOR) },
-                onSelectColor = { c ->
-                    onUpdateAccent { it.copy(threeDColorArgb = c) }
-                    onCommit()
-                }
-            )
-            Text(
-                text = "Mix Color 2 (Back)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlineColorSwatchesRow(
-                selectedArgb = accent.threeDGradientEndArgb,
-                tagPrefix = "outline_3d_mix_color",
-                onOpenPalette = { onOpenPalette(OutlinePaletteTarget.THREE_D_COLOR_2) },
-                onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.OUTLINE_3D_GRADIENT_END) },
-                onSelectColor = { c ->
-                    onUpdateAccent { it.copy(threeDGradientEndArgb = c) }
-                    onCommit()
-                }
-            )
-        }
-    }
-
-    // 6. Perspective Taper, Opacity, Softness/Blur, Edge Rim Stroke
-    if (accent.threeDType == ThreeDStyleType.PERSPECTIVE) {
-        InfiniteSliderRow(
-            label = "Perspective Taper",
-            value = accent.threeDPerspective,
-            onValueChange = { p -> onUpdateAccent { it.copy(threeDPerspective = p) } },
-            onValueChangeFinished = onCommit,
-            minValue = 0f,
-            maxValue = 1f,
-            sliderTag = "outline_3d_perspective_slider",
-            sensitivityPerFullSwipe = 1f,
-            formatValue = { "${(it * 100f).roundToInt()}%" }
-        )
-    }
-
-    InfiniteSliderRow(
-        label = "Opacity",
-        value = accent.threeDOpacity,
-        onValueChange = { op -> onUpdateAccent { it.copy(threeDOpacity = op) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 1f,
-        sliderTag = "outline_3d_opacity_slider",
-        sensitivityPerFullSwipe = 1f,
-        formatValue = { "${(it * 100f).roundToInt()}%" }
-    )
-
-    InfiniteSliderRow(
-        label = "Softness",
-        value = accent.threeDBlur.coerceIn(0f, 24f),
-        onValueChange = { b -> onUpdateAccent { it.copy(threeDBlur = b.coerceIn(0f, 24f)) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 24f,
-        sliderTag = "outline_3d_blur_slider",
-        sensitivityPerFullSwipe = 24f,
-        formatValue = { "${((it / 24f) * 100f).roundToInt()}%" }
-    )
-
-    InfiniteSliderRow(
-        label = "Edge Rim",
-        value = accent.threeDRimWidth.coerceIn(0f, 14f),
-        onValueChange = { rw -> onUpdateAccent { it.copy(threeDRimWidth = rw.coerceIn(0f, 14f)) } },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = 14f,
-        sliderTag = "outline_3d_rim_slider",
-        sensitivityPerFullSwipe = 14f,
-        formatValue = { "${((it / 14f) * 100f).roundToInt()}%" }
-    )
-
-    if (accent.threeDRimWidth > 0.2f) {
-        Text(
-            text = "Rim Color",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        OutlineColorSwatchesRow(
-            selectedArgb = accent.threeDRimColorArgb,
-            tagPrefix = "outline_3d_rim_color",
-            onOpenPalette = { onOpenPalette(OutlinePaletteTarget.THREE_D_RIM) },
-            onLaunchEyedropper = { onLaunchEyedropper(EyedropperTarget.OUTLINE_3D_RIM) },
-            onSelectColor = { c ->
-                onUpdateAccent { it.copy(threeDRimColorArgb = c) }
-                onCommit()
-            }
-        )
-    }
-
-    OutlinedButton(
-        onClick = {
-            onUpdateAccent {
-                it.resetEffectTab(LayerAccentMode.THREE_D) { base ->
-                    applyTabDefaults(base, LayerAccentMode.THREE_D)
-                }
-            }
-            onCommit()
-        },
-        shape = RoundedCornerShape(999.dp),
-        colors = studioOutlinedButtonColors(),
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .testTag("outline_3d_reset_button")
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.RestartAlt,
-            contentDescription = "Reset 3D",
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Reset 3D", fontWeight = FontWeight.SemiBold)
-    }
-}
-
 @Composable
 private fun ThreeDPillChip(
     label: String,
@@ -831,145 +1076,6 @@ private fun ThreeDPillChip(
             overflow = TextOverflow.Ellipsis
         )
     }
-}
-
-private fun applyTabDefaults(base: LayerAccentStyle, mode: LayerAccentMode): LayerAccentStyle {
-    val keepSharedAccentColor = LayerAccentMode.OUTLINE in base.configuredEffects ||
-        LayerAccentMode.BACKGROUND in base.configuredEffects ||
-        base.isEffectActive(LayerAccentMode.OUTLINE) ||
-        base.isEffectActive(LayerAccentMode.BACKGROUND)
-    val resolvedAccentColor = if (keepSharedAccentColor) base.accentColorArgb else 0xFF000000L
-    val resolvedAccentOpacity = if (keepSharedAccentColor) base.accentOpacity else 1f
-    return when (mode) {
-        LayerAccentMode.OUTLINE, LayerAccentMode.REVERSE_OUTLINE -> base.copy(
-            outlineWidth = if (base.outlineWidth > 0.05f) base.outlineWidth else DEFAULT_OUTLINE_WIDTH,
-            accentColorArgb = resolvedAccentColor,
-            accentOpacity = resolvedAccentOpacity,
-            outlineEnabled = true
-        )
-        LayerAccentMode.BACKGROUND, LayerAccentMode.REVERSE_BACKGROUND -> base.copy(
-            accentColorArgb = resolvedAccentColor,
-            accentOpacity = resolvedAccentOpacity,
-            bgCornerRadius = DEFAULT_OUTLINE_BG_CORNER,
-            bgPadding = DEFAULT_OUTLINE_BG_SIZE,
-            bgPaddingLeft = null,
-            bgPaddingRight = null,
-            bgPaddingTop = null,
-            bgPaddingBottom = null,
-            bgEnabled = true
-        )
-        LayerAccentMode.THREE_D -> base.copy(
-            threeDType = ThreeDStyleType.EXTRUDE,
-            threeDColorMode = ThreeDColorMode.AUTO,
-            threeDDepth = 20f,
-            threeDAngleDeg = 52f,
-            threeDDarken = 0.25f,
-            threeDColorArgb = 0xFF1A1A1AL,
-            threeDGradientEndArgb = 0xFF0A3D91L,
-            threeDOpacity = 1f,
-            threeDBlur = 0f,
-            threeDPerspective = 0.40f,
-            threeDRimWidth = 0f,
-            threeDRimColorArgb = 0xFF000000L,
-            threeDEnabled = true
-        )
-        LayerAccentMode.SHADOW -> base.copy(
-            shadowColorArgb = 0xFF000000L,
-            shadowThickness = 8f,
-            shadowDistance = 14f,
-            shadowEnabled = true
-        )
-        else -> base
-    }
-}
-
-@Composable
-private fun BackgroundSizeSliderRow(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    onReset: () -> Unit,
-    onCommit: () -> Unit
-) {
-    val clampedSize = value.coerceIn(0f, 48f)
-    val isAtDefault = abs(clampedSize - DEFAULT_OUTLINE_BG_SIZE) < 0.5f
-    val pct = ((clampedSize / 48f) * 100f).roundToInt().coerceIn(0, 100)
-
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Size",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "$pct%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = onReset,
-                    enabled = !isAtDefault,
-                    colors = studioTextButtonColors(),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("outline_bg_size_reset_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.RestartAlt,
-                        contentDescription = "Reset Size",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text("Reset", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-        InfiniteSlider(
-            value = clampedSize,
-            onValueChange = { next ->
-                onValueChange(next.coerceIn(0f, 48f))
-            },
-            onValueChangeFinished = onCommit,
-            minValue = 0f,
-            maxValue = 48f,
-            sliderTag = "outline_bg_size_slider",
-            sensitivityPerFullSwipe = 48f
-        )
-    }
-}
-
-@Composable
-private fun SmoothHorizontalSliderRow(
-    label: String,
-    value: Float,
-    maxValue: Float = 100f,
-    sliderTag: String,
-    onValueChange: (Float) -> Unit,
-    onCommit: () -> Unit
-) {
-    val safeMax = maxValue.coerceAtLeast(1f)
-    val safeVal = value.coerceIn(0f, safeMax)
-    InfiniteSliderRow(
-        label = label,
-        value = safeVal,
-        onValueChange = { onValueChange(it.coerceIn(0f, safeMax)) },
-        onValueChangeFinished = onCommit,
-        minValue = 0f,
-        maxValue = safeMax,
-        sliderTag = sliderTag,
-        sensitivityPerFullSwipe = safeMax,
-        formatValue = { "${((it / safeMax) * 100f).roundToInt().coerceIn(0, 100)}%" }
-    )
 }
 
 @Composable
@@ -1055,15 +1161,47 @@ private fun OutlineColorSwatchesRow(
 }
 
 @Composable
-private fun OutlineModeCard(
-    mode: LayerAccentMode,
+private fun rememberXmlThumbnailBitmap(thumbnailPath: String?): ImageBitmap? {
+    val context = LocalContext.current
+    return remember(thumbnailPath) {
+        if (thumbnailPath.isNullOrBlank()) return@remember null
+        runCatching {
+            if (thumbnailPath.startsWith("asset://")) {
+                val assetRel = thumbnailPath.removePrefix("asset://")
+                context.assets.open(assetRel).use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            } else {
+                BitmapFactory.decodeFile(thumbnailPath)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+}
+
+@Composable
+private fun XmlEffectCard(
+    effect: XmlEffectDefinition,
     selected: Boolean,
     onClick: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val style = StudioStyleTheme.colors
     val cardBg = if (style.isDark) Color(0xFF1A2240) else Color(0xFF222A44)
     val selectedBorder = if (selected) style.minimalistPrimary else null
+    val thumbBitmap = rememberXmlThumbnailBitmap(effect.thumbnailPath)
+    val builtInMode = effect.builtInOutlineMode
+    val cardTag = if (builtInMode != null) {
+        "outline_mode_card_${builtInMode.name.lowercase()}"
+    } else {
+        "outline_mode_card_${effect.fileStem.lowercase().replace(Regex("[^a-z0-9_]"), "_")}"
+    }
+
+    // If a built-in XML's name matches its original stem, the PNG thumbnail already renders its stylized artwork.
+    // Whenever an imported XML is displayed (or a built-in XML's name was edited in XML), show the dynamic XML name label cleanly!
+    val showDynamicNameBadge = effect.source == XmlEffectSource.IMPORTED ||
+        builtInMode == null ||
+        !effect.name.equals(effect.fileStem, ignoreCase = true)
 
     Box(
         modifier = modifier
@@ -1075,165 +1213,99 @@ private fun OutlineModeCard(
                 borderWidth = if (selected) 1.75.dp else 1.dp
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
-            .semantics { contentDescription = mode.label }
-            .testTag("outline_mode_card_${mode.name.lowercase()}"),
+            .semantics { contentDescription = effect.name }
+            .testTag(cardTag),
         contentAlignment = Alignment.Center
     ) {
-        when (mode) {
-            LayerAccentMode.OUTLINE -> {
-                Box(contentAlignment = Alignment.Center) {
+        if (thumbBitmap != null) {
+            Image(
+                bitmap = thumbBitmap,
+                contentDescription = effect.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+            )
+            if (showDynamicNameBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "Outline",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black,
-                        maxLines = 1,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            drawStyle = Stroke(width = 6f, join = StrokeJoin.Round)
-                        )
-                    )
-                    Text(
-                        text = "Outline",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = effect.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = Color.White,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            LayerAccentMode.BACKGROUND -> {
-                val textMeasurer = rememberTextMeasurer()
-                val labelStyle = TextStyle(
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF14161A),
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = effect.name,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
                 )
-                val topMeasured = remember(textMeasurer) {
-                    textMeasurer.measure("ok", style = labelStyle)
-                }
-                val botMeasured = remember(textMeasurer) {
-                    textMeasurer.measure("sir please", style = labelStyle)
-                }
-                Box(contentAlignment = Alignment.Center) {
-                    Canvas(modifier = Modifier.matchParentSize()) {
-                        val cx = size.width * 0.5f
-                        val cy = size.height * 0.5f
-                        val padX = 7.dp.toPx()
-                        val padY = 3.5.dp.toPx()
-                        val topW = topMeasured.size.width.toFloat()
-                        val topH = topMeasured.size.height.toFloat()
-                        val botW = botMeasured.size.width.toFloat()
-                        val botH = botMeasured.size.height.toFloat()
-                        val totalH = topH + botH
-                        val topY = cy - totalH * 0.5f
-                        val botY = topY + topH
-                        val r1 = android.graphics.RectF(
-                            cx - topW * 0.5f - padX,
-                            topY - padY,
-                            cx + topW * 0.5f + padX,
-                            botY + 2f
-                        )
-                        val r2 = android.graphics.RectF(
-                            cx - botW * 0.5f - padX,
-                            botY - 2f,
-                            cx + botW * 0.5f + padX,
-                            botY + botH + padY
-                        )
-                        val unionPath = android.graphics.Path().apply {
-                            addRect(r1, android.graphics.Path.Direction.CW)
-                            op(
-                                android.graphics.Path().apply {
-                                    addRect(r2, android.graphics.Path.Direction.CW)
-                                },
-                                android.graphics.Path.Op.UNION
-                            )
-                        }
-                        val pillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            color = android.graphics.Color.WHITE
-                            pathEffect = android.graphics.CornerPathEffect(5.dp.toPx())
-                        }
-                        drawIntoCanvas { canvas ->
-                            canvas.nativeCanvas.drawPath(unionPath, pillPaint)
-                        }
-                    }
-                    Text(
-                        text = "ok\nsir please",
-                        style = labelStyle,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
-                }
             }
-            LayerAccentMode.THREE_D -> {
-                Box(contentAlignment = Alignment.Center) {
-                    for (step in 5 downTo 1) {
-                        Text(
-                            text = "3D",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFF0A0D14),
-                            modifier = Modifier.offset(
-                                x = (step * 0.8f).dp,
-                                y = (step * 0.8f).dp
-                            )
-                        )
-                    }
-                    Text(
-                        text = "3D",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFFFF6D1F)
-                    )
-                }
+        }
+
+        if (onDelete != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .clickable(onClick = onDelete)
+                    .semantics { contentDescription = "Delete ${effect.name}" }
+                    .testTag("outline_delete_imported_${effect.fileStem.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove ${effect.name}",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp)
+                )
             }
-            LayerAccentMode.SHADOW -> {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Shadow",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        style = TextStyle(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.95f),
-                                offset = Offset.Zero,
-                                blurRadius = 14f
-                            )
-                        )
-                    )
-                    Text(
-                        text = "Shadow",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        style = TextStyle(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.85f),
-                                offset = Offset.Zero,
-                                blurRadius = 7f
-                            )
-                        )
-                    )
-                }
-            }
-            else -> Unit
         }
 
         if (selected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .padding(4.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.55f))
                     .padding(4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
-                    contentDescription = "Adjust ${mode.label}",
+                    contentDescription = "Adjust ${effect.name}",
                     tint = Color.White,
                     modifier = Modifier.size(13.dp)
                 )

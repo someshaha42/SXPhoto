@@ -16,6 +16,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import com.example.effects.XmlEffectRuntimeEngine
 import com.example.fonts.FontRenderEngine
 import com.example.model.EditorLayer
 import com.example.model.EmojiSourceMode
@@ -211,8 +212,10 @@ object LayerEffectsHelper {
         val accent = effectStyle.accent
         val activeEffects = accent.effectiveEnabledEffects()
         val hasAccent = applyOuterStrokeAndShadow && activeEffects.isNotEmpty()
+        val activeXmlEffects = effectStyle.xmlEffects.filter { it.enabled }
+        val hasXmlEffects = activeXmlEffects.isNotEmpty()
 
-        if (!hasFill && !hasStroke && !hasGlow && !hasAccent) {
+        if (!hasFill && !hasStroke && !hasGlow && !hasAccent && !hasXmlEffects) {
             return EffectBitmapResult(sourceBmp, padPx = 0f, recycledSource = false)
         }
 
@@ -268,8 +271,11 @@ object LayerEffectsHelper {
                 accentPad = maxOf(accentPad, p)
             }
         }
+        val xmlBleed = if (hasXmlEffects) {
+            XmlEffectRuntimeEngine.computeRequiredBleedPx(activeXmlEffects, effectScale).toFloat()
+        } else 0f
         val maxAllowedPad = ((safeMaxDim - maxOf(w, h)) / 2).coerceAtLeast(0)
-        val pad = ceil(maxOf(strokePx * 1.35f, glowPad, accentPad)).coerceIn(0f, 480f)
+        val pad = ceil(maxOf(strokePx * 1.35f, glowPad, accentPad, xmlBleed)).coerceIn(0f, 480f)
         val padInt = pad.roundToInt().coerceAtMost(maxAllowedPad)
 
         val outW = (w + padInt * 2).coerceIn(1, safeMaxDim)
@@ -693,6 +699,21 @@ object LayerEffectsHelper {
 
         if (filledSrc !== sourceBmp) {
             filledSrc.recycle()
+        }
+        if (hasXmlEffects) {
+            val xmlRes = XmlEffectRuntimeEngine.applyXmlEffectsToBitmap(
+                sourceBmp = result,
+                appliedEffects = activeXmlEffects,
+                effectScale = effectScale
+            )
+            if (xmlRes.bitmap !== result) {
+                result.recycle()
+                return EffectBitmapResult(
+                    bitmap = xmlRes.bitmap,
+                    padPx = (padInt + xmlRes.padPx).toFloat(),
+                    recycledSource = false
+                )
+            }
         }
         return EffectBitmapResult(result, padPx = padInt.toFloat(), recycledSource = false)
     }

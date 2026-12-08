@@ -20,6 +20,10 @@ import com.example.draw.DrawToolMode
 import com.example.draw.DrawToolState
 import com.example.draw.VectorDrawingStroke
 import com.example.draw.VectorStrokePoint
+import com.example.effects.XmlEffectDefinition
+import com.example.effects.XmlEffectExecutionStatus
+import com.example.effects.XmlEffectRepository
+import com.example.effects.XmlEffectRuntimeEngine
 import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
 import com.example.eraser.EraserToolState
@@ -57,6 +61,7 @@ import com.example.importer.UniversalScanHistoryRepository
 import com.example.importer.UniversalStorageBrowser
 import kotlinx.coroutines.withContext
 import com.example.export.KotlinExportEngine
+import com.example.model.AppliedXmlEffect
 import com.example.model.BackgroundConfig
 import com.example.model.BackgroundMode
 import com.example.model.CanvasDimensions
@@ -155,7 +160,8 @@ enum class EyedropperTarget {
     OUTLINE_3D_COLOR,
     OUTLINE_3D_GRADIENT_END,
     OUTLINE_3D_RIM,
-    OUTLINE_SHADOW_COLOR
+    OUTLINE_SHADOW_COLOR,
+    XML_EFFECT_COLOR
 }
 
 /**
@@ -195,6 +201,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val mediaManager = MediaStorageManager(context)
     val fontRenderEngine = FontRenderEngine(context)
     val fontRepository = FontRepository(context, fontRenderEngine)
+    val xmlEffectRepository = XmlEffectRepository(context)
     val universalArchiveProcessor = UniversalArchiveProcessor(context)
     internal var allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() }
     internal var scanHistoryRepository = UniversalScanHistoryRepository(context)
@@ -268,6 +275,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val selectedFontId: StateFlow<String> = fontRepository.selectedFontId
     val fontImportProgress: StateFlow<FontImportProgress> = fontRepository.importProgress
     val fontImportHistory: StateFlow<List<ImportHistoryEntry>> = fontRepository.importHistory
+    val xmlEffects: StateFlow<List<XmlEffectDefinition>> = xmlEffectRepository.effects
 
     private val _document = MutableStateFlow(ProjectDocument())
     val document: StateFlow<ProjectDocument> = _document.asStateFlow()
@@ -361,6 +369,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeOutlineDetailMode = MutableStateFlow<LayerAccentMode?>(null)
     val activeOutlineDetailMode: StateFlow<LayerAccentMode?> = _activeOutlineDetailMode.asStateFlow()
+
+    private val _activeXmlEffectFileName = MutableStateFlow<String?>(null)
+    val activeXmlEffectFileName: StateFlow<String?> = _activeXmlEffectFileName.asStateFlow()
+
+    val activeXmlEffectDefinition: StateFlow<XmlEffectDefinition?> = combine(
+        xmlEffects,
+        _activeXmlEffectFileName
+    ) { list, fname ->
+        fname?.let { target -> list.firstOrNull { it.fileName.equals(target, ignoreCase = true) } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _outlineDraftXmlEffects = MutableStateFlow<Map<String, List<AppliedXmlEffect>>>(emptyMap())
+    val outlineDraftXmlEffects: StateFlow<Map<String, List<AppliedXmlEffect>>> = _outlineDraftXmlEffects.asStateFlow()
+
+    private val _xmlEffectDiagnostics = MutableStateFlow<Map<String, String>>(emptyMap())
+    val xmlEffectDiagnostics: StateFlow<Map<String, String>> = _xmlEffectDiagnostics.asStateFlow()
+
+    private var activeXmlColorParamTarget: Pair<String, String>? = null
 
     private val _canvasViewportSizePx = MutableStateFlow(360f to 640f)
     val canvasViewportSizePx: StateFlow<Pair<Float, Float>> = _canvasViewportSizePx.asStateFlow()
@@ -739,6 +765,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _eyedropperTarget.value = target
     }
 
+    fun startXmlColorEyedropper(effectName: String, paramId: String) {
+        activeXmlColorParamTarget = effectName to paramId
+        _eyedropperTarget.value = EyedropperTarget.XML_EFFECT_COLOR
+    }
+
     fun applyEyedropperColor(argbInt: Int) {
         val opaqueLong = (argbInt.toLong() and 0xFFFFFFFFL) or 0xFF000000L
         val currentTarget = _eyedropperTarget.value
@@ -784,6 +815,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     updateSelectedLayerEffectStyle({ eff -> eff.copy(accent = updateAccentColor(eff.accent)) })
                 }
+            }
+            EyedropperTarget.XML_EFFECT_COLOR -> {
+                val targetPair = activeXmlColorParamTarget
+                if (selId != null && targetPair != null) {
+                    updateDraftXmlEffectParam(
+                        layerId = selId,
+                        effectName = targetPair.first,
+                        paramId = targetPair.second,
+                        value = XmlEffectDefinition.formatArgbHex(opaqueLong)
+                    )
+                }
+                activeXmlColorParamTarget = null
             }
             EyedropperTarget.NONE -> Unit
         }
@@ -916,7 +959,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeToolDrawer.value = ToolDrawerTab.NONE
         resetActiveDrawSession()
         _outlineDraftAccents.value = emptyMap()
+        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
@@ -957,7 +1002,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeToolDrawer.value = ToolDrawerTab.NONE
         resetActiveDrawSession()
         _outlineDraftAccents.value = emptyMap()
+        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
@@ -1126,7 +1173,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _canRedo.value = redoStack.isNotEmpty()
         _document.value = prev
         _outlineDraftAccents.value = emptyMap()
+        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         if (_activeToolDrawer.value == ToolDrawerTab.DRAW) {
             syncActiveDrawingBitmapFromDocument()
         }
@@ -1143,7 +1192,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _canRedo.value = redoStack.isNotEmpty()
         _document.value = next
         _outlineDraftAccents.value = emptyMap()
+        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         if (_activeToolDrawer.value == ToolDrawerTab.DRAW) {
             syncActiveDrawingBitmapFromDocument()
         }
@@ -1157,6 +1208,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         if (layerId != _document.value.selectedLayerId) {
             _activeOutlineDetailMode.value = null
+            _activeXmlEffectFileName.value = null
         }
         if (layerId == null) {
             if (_activeToolDrawer.value == ToolDrawerTab.THREE_D ||
@@ -1218,6 +1270,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (previousSelectedId != layerId) {
             _isEditingFillMedia.value = false
             _activeOutlineDetailMode.value = null
+            _activeXmlEffectFileName.value = null
             if (_isMultiSelectMode.value) {
                 _isMultiSelectMode.value = false
             }
@@ -2028,10 +2081,59 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to nextDraft)
         _activeOutlineDetailMode.value = canon
+        if (_activeXmlEffectFileName.value == null) {
+            _activeXmlEffectFileName.value = xmlEffects.value
+                .firstOrNull { it.builtInOutlineMode == canon }
+                ?.fileName
+        }
+    }
+
+    fun openXmlEffectDetail(layerId: String, effect: XmlEffectDefinition) {
+        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        val builtInMode = effect.builtInOutlineMode
+        if (builtInMode != null) {
+            _activeXmlEffectFileName.value = effect.fileName
+            openOutlineEffectDetail(layerId, builtInMode) { base, _ ->
+                XmlEffectDefinition.applyBuiltInXmlDefaults(effect, base)
+            }
+            return
+        }
+        _activeOutlineDetailMode.value = null
+        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
+        val existing = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
+        val mergedParams = effect.resolveAppliedParams(existing)
+        val updatedEntry = AppliedXmlEffect(
+            effectName = effect.name,
+            enabled = true,
+            params = mergedParams
+        )
+        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + updatedEntry
+        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
+        _activeXmlEffectFileName.value = effect.fileName
+        evaluateXmlEffectDiagnostic(effect, updatedEntry)
+    }
+
+    private fun evaluateXmlEffectDiagnostic(effect: XmlEffectDefinition, applied: AppliedXmlEffect) {
+        if (effect.builtInOutlineMode != null) return
+        val probe = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.WHITE)
+        }
+        val res = XmlEffectRuntimeEngine.executeSingleEffect(probe, applied, effect, effectScale = 1f)
+        if (res.bitmap !== probe && !res.bitmap.isRecycled) res.bitmap.recycle()
+        probe.recycle()
+        val msg = if (res.status == XmlEffectExecutionStatus.UNSUPPORTED || res.status == XmlEffectExecutionStatus.ERROR) {
+            res.diagnosticMessage ?: "Unsupported effect operation"
+        } else null
+        _xmlEffectDiagnostics.value = if (msg != null) {
+            _xmlEffectDiagnostics.value + (effect.fileName to msg)
+        } else {
+            _xmlEffectDiagnostics.value - effect.fileName
+        }
     }
 
     fun closeOutlineEffectDetail() {
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
     }
 
     fun toggleOutlineEffectOpacity(layerId: String, mode: LayerAccentMode) {
@@ -2063,6 +2165,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleXmlEffectOpacity(layerId: String, effect: XmlEffectDefinition) {
+        val builtInMode = effect.builtInOutlineMode
+        if (builtInMode != null) {
+            toggleOutlineEffectOpacity(layerId, builtInMode)
+            return
+        }
+        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        val committed = representativeXmlEffects(currentLayer)
+        val baseList = _outlineDraftXmlEffects.value[layerId] ?: committed
+        val existing = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
+        val nextEnabled = !(existing?.enabled ?: false)
+        val updatedEntry = AppliedXmlEffect(
+            effectName = effect.name,
+            enabled = nextEnabled,
+            params = effect.resolveAppliedParams(existing)
+        )
+        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + updatedEntry
+        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
+        val wasCommittedActive = committed.any { it.effectName.equals(effect.name, ignoreCase = true) && it.enabled }
+        if (!nextEnabled && wasCommittedActive) {
+            commitChange { doc ->
+                doc.copy(
+                    layers = mapLayerRecursive(doc.layers, layerId) { target ->
+                        mapLeafLayersWithinTarget(target) { layer ->
+                            val updatedLayerXmls = layer.xmlEffects.map { item ->
+                                if (item.effectName.equals(effect.name, ignoreCase = true)) {
+                                    item.copy(enabled = false)
+                                } else item
+                            }
+                            layer.withFilterStyle(
+                                effectStyle = layer.effectStyle.copy(xmlEffects = updatedLayerXmls)
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+
     fun applyOutlineDraftEffect(layerId: String, mode: LayerAccentMode) {
         val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
         val canon = canonicalOutlineMode(mode)
@@ -2082,6 +2223,137 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to draft)
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
+    }
+
+    fun applyXmlEffect(layerId: String, effect: XmlEffectDefinition) {
+        val builtInMode = effect.builtInOutlineMode
+        if (builtInMode != null) {
+            applyOutlineDraftEffect(layerId, builtInMode)
+            return
+        }
+        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
+        val draftItem = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
+            ?: AppliedXmlEffect(
+                effectName = effect.name,
+                enabled = true,
+                params = effect.defaultParamValues()
+            )
+        commitChange { doc ->
+            doc.copy(
+                layers = mapLayerRecursive(doc.layers, layerId) { target ->
+                    mapLeafLayersWithinTarget(target) { layer ->
+                        val nextXmls = layer.xmlEffects.filterNot {
+                            it.effectName.equals(effect.name, ignoreCase = true)
+                        } + draftItem
+                        layer.withFilterStyle(
+                            effectStyle = layer.effectStyle.copy(xmlEffects = nextXmls)
+                        )
+                    }
+                }
+            )
+        }
+        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to baseList)
+        _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
+    }
+
+    fun updateDraftXmlEffectParam(
+        layerId: String,
+        effectName: String,
+        paramId: String,
+        value: String
+    ) {
+        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        val def = xmlEffectRepository.findByName(effectName)
+        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
+        val existing = baseList.firstOrNull { it.effectName.equals(effectName, ignoreCase = true) }
+        val merged = (def?.resolveAppliedParams(existing) ?: existing?.params.orEmpty()).toMutableMap()
+        merged[paramId] = value
+        val updated = AppliedXmlEffect(
+            effectName = existing?.effectName ?: (def?.name ?: effectName),
+            enabled = existing?.enabled ?: true,
+            params = merged
+        )
+        val nextList = baseList.filterNot { it.effectName.equals(effectName, ignoreCase = true) } + updated
+        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
+    }
+
+    fun resetDraftXmlEffect(layerId: String, effect: XmlEffectDefinition) {
+        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
+        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
+        val resetEntry = AppliedXmlEffect(
+            effectName = effect.name,
+            enabled = true,
+            params = effect.defaultParamValues()
+        )
+        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + resetEntry
+        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
+    }
+
+    fun importXmlEffectsFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val res = xmlEffectRepository.importFromUris(uris, targetTab = "Outline")
+            val msg = buildString {
+                if (res.importedEffects.isNotEmpty()) {
+                    append("Imported ${res.importedEffects.size} effect(s)")
+                    if (res.importedThumbnailFiles.isNotEmpty()) {
+                        append(" & ${res.importedThumbnailFiles.size} thumbnail(s)")
+                    }
+                } else if (res.importedThumbnailFiles.isNotEmpty()) {
+                    append("Imported ${res.importedThumbnailFiles.size} PNG thumbnail(s)")
+                }
+                if (res.errors.isNotEmpty()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(res.errors.first())
+                }
+            }.ifBlank { "No valid XML effects or PNG thumbnails imported." }
+            _statusBanner.value = msg
+        }
+    }
+
+    fun attachXmlEffectThumbnailFromUri(effect: XmlEffectDefinition, uri: Uri) {
+        viewModelScope.launch {
+            val ok = xmlEffectRepository.attachThumbnailFromUri(effect, uri)
+            _statusBanner.value = if (ok) {
+                "Updated thumbnail for ${effect.name}"
+            } else {
+                "Could not update thumbnail for ${effect.name}"
+            }
+        }
+    }
+
+    fun deleteImportedXmlEffect(effect: XmlEffectDefinition) {
+        viewModelScope.launch {
+            if (_activeXmlEffectFileName.value.equals(effect.fileName, ignoreCase = true)) {
+                _activeXmlEffectFileName.value = null
+            }
+            val deleted = xmlEffectRepository.deleteImportedEffect(effect)
+            if (deleted) {
+                commitChange { doc ->
+                    doc.copy(
+                        layers = doc.layers.map { target ->
+                            mapLeafLayersWithinTarget(target) { layer ->
+                                val filtered = layer.xmlEffects.filterNot {
+                                    it.effectName.equals(effect.name, ignoreCase = true)
+                                }
+                                if (filtered.size == layer.xmlEffects.size) layer
+                                else layer.withFilterStyle(effectStyle = layer.effectStyle.copy(xmlEffects = filtered))
+                            }
+                        }
+                    )
+                }
+                _statusBanner.value = "Removed imported effect '${effect.name}'"
+            }
+        }
+    }
+
+    fun refreshXmlEffects() {
+        viewModelScope.launch {
+            xmlEffectRepository.reloadLibrary()
+        }
     }
 
     fun updateOutlineDraft(
@@ -2110,6 +2382,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to draft)
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
     }
 
     fun setSelectedLayerFillColor(colorArgb: Long?, transient: Boolean = false) {
@@ -4034,6 +4307,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -4479,6 +4753,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -5459,6 +5734,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
+        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -6046,6 +6322,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             null -> LayerAccentStyle()
             is GroupLayer -> collectLeafLayers(layer).firstOrNull()?.effectStyle?.accent ?: layer.effectStyle.accent
             else -> layer.effectStyle.accent
+        }
+
+        fun representativeXmlEffects(layer: EditorLayer?): List<AppliedXmlEffect> = when (layer) {
+            null -> emptyList()
+            is GroupLayer -> collectLeafLayers(layer).firstOrNull()?.effectStyle?.xmlEffects ?: layer.effectStyle.xmlEffects
+            else -> layer.effectStyle.xmlEffects
         }
 
         fun representativeFillStyle(layer: EditorLayer?): LayerFillStyle = when (layer) {

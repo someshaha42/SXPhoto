@@ -172,6 +172,11 @@ android {
       )
     }
   }
+  sourceSets {
+    getByName("main") {
+      assets.srcDir("${rootDir}/Effect/assets")
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
