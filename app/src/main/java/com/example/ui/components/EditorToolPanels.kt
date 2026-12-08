@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -55,7 +56,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -154,7 +154,6 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
-import com.example.data.HslColorProcessor
 import com.example.data.MediaStorageManager
 import com.example.data.ProjectEntity
 import com.example.fonts.FontClassification
@@ -162,18 +161,15 @@ import com.example.fonts.FontMetadata
 import com.example.fonts.FontRenderEngine
 import com.example.model.CanvasDimensions
 import com.example.model.EditorLayer
-import com.example.model.HslTargetAdjustment
 import com.example.model.EmojiSourceMode
 import com.example.model.ExportCropMode
 import com.example.model.ExportImageFormat
 import com.example.model.ExportResolutionPreset
 import com.example.model.GroupLayer
-import com.example.model.ImageAdjustments
 import com.example.model.ImageLayer
 import com.example.model.TextLayer
 import com.example.model.flipH
 import com.example.model.flipV
-import com.example.ui.CanvasAlignAction
 import com.example.ui.ExportFeedbackState
 import com.example.ui.ExportPreviewState
 import com.example.ui.ToolDrawerTab
@@ -357,7 +353,8 @@ fun LayersSideDrawer(
         shape = drawerShape,
         modifier = modifier
             .fillMaxHeight()
-            .fillMaxWidth(0.48f)
+            .widthIn(min = 264.dp, max = 380.dp)
+            .fillMaxWidth(0.76f)
             .glassSurface(shape = drawerShape, strong = true)
             .pointerInput(Unit) { detectTapGestures { popupLayerId = null } }
             .pointerInput(Unit) {
@@ -904,6 +901,44 @@ private fun DrawerLayerRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onDuplicateLayer)
+                                    .testTag("drawer_duplicate_${layer.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Duplicate Layer",
+                                    tint = styleColors.ink,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        role = Role.Button,
+                                        enabled = !layer.locked,
+                                        onClick = onFlipHorizontal
+                                    )
+                                    .testTag("drawer_flip_h_${layer.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = "Flip Horizontal",
+                                    tint = when {
+                                        layer.locked -> styleColors.ink.copy(alpha = 0.35f)
+                                        layer.flipHorizontal -> styleColors.minimalistPrimary
+                                        else -> styleColors.ink
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
@@ -1607,481 +1642,6 @@ fun TextToolPanel(
                 }
             }
         }
-            }
-        }
-    }
-}
-
-private enum class AdjustParam(val label: String, val min: Float, val max: Float) {
-    EXPOSURE("Exposure", -1f, 1f),
-    CONTRAST("Contrast", -1f, 1f),
-    SATURATION("Saturation", -1f, 1f),
-    HUE("Hue", -180f, 180f),
-    HSL("HSL", -1f, 1f),
-    SHARPNESS("Sharpness", 0f, 1f),
-    VIGNETTE("Vignette", 0f, 1f),
-    WARMTH("Warmth", -1f, 1f)
-}
-
-private data class HslPlateSwatch(
-    val name: String,
-    val hueDeg: Float,
-    val previewColor: Color
-)
-
-private val DEFAULT_HSL_PLATE_SWATCHES = listOf(
-    HslPlateSwatch("Red", 0f, Color(0xFFE53935)),
-    HslPlateSwatch("Orange", 30f, Color(0xFFFB8C00)),
-    HslPlateSwatch("Yellow", 60f, Color(0xFFFDD835)),
-    HslPlateSwatch("Green", 120f, Color(0xFF43A047)),
-    HslPlateSwatch("Cyan", 180f, Color(0xFF00ACC1)),
-    HslPlateSwatch("Blue", 240f, Color(0xFF1E88E5)),
-    HslPlateSwatch("Purple", 275f, Color(0xFF8E24AA)),
-    HslPlateSwatch("Magenta", 315f, Color(0xFFD81B60))
-)
-
-private fun angularHueDiffDeg(a: Float, b: Float): Float {
-    val raw = kotlin.math.abs(((a - b) % 360f + 540f) % 360f - 180f)
-    return raw.coerceIn(0f, 180f)
-}
-
-@Composable
-fun AdjustToolPanel(
-    selectedImageLayer: ImageLayer?,
-    onUpdateAdjustments: ((ImageAdjustments) -> ImageAdjustments) -> Unit,
-    onResetAdjustments: () -> Unit,
-    onEndTransaction: () -> Unit = {},
-    onPickPhoto: (() -> Unit)? = null,
-    pickedHslColorArgb: Int? = null,
-    onSelectHslPickedColor: (Int?) -> Unit = {},
-    onLaunchHslEyedropper: () -> Unit = {}
-) {
-    var activeParam by remember { mutableStateOf(AdjustParam.EXPOSURE) }
-    var selectedHslHueDeg by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(pickedHslColorArgb) {
-        if (pickedHslColorArgb != null) {
-            selectedHslHueDeg = HslColorProcessor.extractHueDegrees(pickedHslColorArgb)
-            activeParam = AdjustParam.HSL
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (selectedImageLayer == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Add or select a Photo",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-                onPickPhoto?.let { pick ->
-                    Button(
-                        onClick = pick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MinimalistRoyalBlue,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("adjust_import_photo_button")
-                    ) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import")
-                    }
-                }
-            }
-        } else {
-            val adj = selectedImageLayer.adjustments
-            val currentVal = when (activeParam) {
-                AdjustParam.EXPOSURE -> adj.exposure
-                AdjustParam.CONTRAST -> adj.contrast
-                AdjustParam.SATURATION -> adj.saturation
-                AdjustParam.HUE -> adj.hue
-                AdjustParam.HSL -> 0f
-                AdjustParam.SHARPNESS -> adj.sharpness
-                AdjustParam.VIGNETTE -> adj.vignette
-                AdjustParam.WARMTH -> adj.warmth
-            }
-
-            val adjustPages = remember { AdjustParam.entries.chunked(4) }
-            val adjustScope = rememberCoroutineScope()
-            val styleColors = StudioStyleTheme.colors
-
-            if (adjustPages.size <= 1) {
-                val pageParams = adjustPages.firstOrNull().orEmpty()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    pageParams.forEach { param ->
-                        val isParamSelected = activeParam == param
-                        val tint = styleColors.ink
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .neumorphicRaised(
-                                    cornerRadius = 12.dp,
-                                    surfaceOverride = if (isParamSelected) {
-                                        styleColors.minimalistPrimary.copy(alpha = if (styleColors.isDark) 0.22f else 0.14f)
-                                    } else {
-                                        styleColors.neuSurface
-                                    },
-                                    selectedBorderColor = if (isParamSelected) {
-                                        styleColors.minimalistPrimary.copy(alpha = 0.72f)
-                                    } else {
-                                        styleColors.glassBorderSubtle
-                                    },
-                                    borderWidth = 1.dp
-                                )
-                                .clickable { activeParam = param }
-                                .minimumInteractiveComponentSize()
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                                .testTag("adjust_param_${param.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = param.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (isParamSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                color = tint,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    repeat(4 - pageParams.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            } else {
-                val realPageCount = adjustPages.size
-                val virtualCount = realPageCount * 1000
-                val initialVirtualPage = remember(realPageCount) {
-                    val mid = virtualCount / 2
-                    mid - (mid % realPageCount)
-                }
-                val adjustPagerState = rememberPagerState(
-                    initialPage = initialVirtualPage,
-                    pageCount = { virtualCount }
-                )
-                val currentRealPage = ((adjustPagerState.currentPage % realPageCount) + realPageCount) % realPageCount
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    HorizontalPager(
-                        state = adjustPagerState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("adjust_param_pager")
-                    ) { pageIdx ->
-                        val realPage = ((pageIdx % realPageCount) + realPageCount) % realPageCount
-                        val pageParams = adjustPages[realPage]
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            pageParams.forEach { param ->
-                                val isParamSelected = activeParam == param
-                                val tint = styleColors.ink
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .neumorphicRaised(
-                                            cornerRadius = 12.dp,
-                                            surfaceOverride = if (isParamSelected) {
-                                                styleColors.minimalistPrimary.copy(alpha = if (styleColors.isDark) 0.22f else 0.14f)
-                                            } else {
-                                                styleColors.neuSurface
-                                            },
-                                            selectedBorderColor = if (isParamSelected) {
-                                                styleColors.minimalistPrimary.copy(alpha = 0.72f)
-                                            } else {
-                                                styleColors.glassBorderSubtle
-                                            },
-                                            borderWidth = 1.dp
-                                        )
-                                        .clickable { activeParam = param }
-                                        .minimumInteractiveComponentSize()
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                        .testTag("adjust_param_${param.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = param.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isParamSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = tint,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        repeat(realPageCount) { dotIdx ->
-                            val isCur = currentRealPage == dotIdx
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isCur) 7.dp else 5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isCur) styleColors.ink
-                                        else styleColors.ink.copy(alpha = 0.35f)
-                                    )
-                                    .clickable {
-                                        val delta = dotIdx - currentRealPage
-                                        adjustScope.launch {
-                                            adjustPagerState.animateScrollToPage(adjustPagerState.currentPage + delta)
-                                        }
-                                    }
-                                    .testTag("adjust_page_dot_$dotIdx")
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (activeParam == AdjustParam.HSL) {
-                val activeTarget = adj.hslAdjustments.firstOrNull {
-                    angularHueDiffDeg(it.targetHueDeg, selectedHslHueDeg) < 4f
-                }
-                val activeHueShift = activeTarget?.hueShiftDeg ?: 0f
-                val activeSatShift = activeTarget?.saturationShift ?: 0f
-
-                fun updateActiveHslTarget(newHueShift: Float, newSatShift: Float) {
-                    onUpdateAdjustments { prev ->
-                        val others = prev.hslAdjustments.filterNot {
-                            angularHueDiffDeg(it.targetHueDeg, selectedHslHueDeg) < 4f
-                        }
-                        val nextList = if (
-                            kotlin.math.abs(newHueShift) <= 0.01f &&
-                            kotlin.math.abs(newSatShift) <= 0.01f
-                        ) {
-                            others
-                        } else {
-                            others + HslTargetAdjustment(
-                                targetHueDeg = ((selectedHslHueDeg % 360f) + 360f) % 360f,
-                                hueShiftDeg = newHueShift,
-                                saturationShift = newSatShift
-                            )
-                        }
-                        prev.copy(hslAdjustments = nextList)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "HSL Target • ${selectedHslHueDeg.roundToInt()}°",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.testTag("adjust_hsl_header")
-                    )
-                    TextButton(
-                        onClick = {
-                            onSelectHslPickedColor(null)
-                            onResetAdjustments()
-                        },
-                        colors = studioTextButtonColors()
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset")
-                    }
-                }
-
-                // Horizontal Color Plate + Canvas Color Picker
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .testTag("adjust_hsl_color_plate"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onLaunchHslEyedropper,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = studioOutlinedButtonColors(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("adjust_hsl_eyedropper_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Colorize,
-                            contentDescription = "Pick color from image",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    pickedHslColorArgb?.let { pickedArgb ->
-                        val pickedHue = HslColorProcessor.extractHueDegrees(pickedArgb)
-                        val isPickedSelected = angularHueDiffDeg(selectedHslHueDeg, pickedHue) < 2f
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clickable { selectedHslHueDeg = pickedHue }
-                                .testTag("adjust_hsl_picked_swatch"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(pickedArgb))
-                                    .border(
-                                        width = if (isPickedSelected) 2.5.dp else 1.2.dp,
-                                        color = if (isPickedSelected) styleColors.minimalistPrimary else Color.White.copy(alpha = 0.8f),
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
-                    }
-
-                    DEFAULT_HSL_PLATE_SWATCHES.forEach { swatch ->
-                        val isSelected = pickedHslColorArgb == null &&
-                            angularHueDiffDeg(selectedHslHueDeg, swatch.hueDeg) < 2f
-                        val hasEdited = adj.hslAdjustments.any {
-                            angularHueDiffDeg(it.targetHueDeg, swatch.hueDeg) < 4f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clickable {
-                                    onSelectHslPickedColor(null)
-                                    selectedHslHueDeg = swatch.hueDeg
-                                }
-                                .testTag("adjust_hsl_swatch_${swatch.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch.previewColor)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.2.dp,
-                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.55f),
-                                        shape = CircleShape
-                                    )
-                            ) {
-                                if (hasEdited) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                InfiniteSlider(
-                    value = activeHueShift,
-                    onValueChange = { newHue ->
-                        updateActiveHslTarget(newHue, activeSatShift)
-                    },
-                    onValueChangeFinished = onEndTransaction,
-                    label = "Hue (${activeHueShift.roundToInt()}°)",
-                    minValue = -180f,
-                    maxValue = 180f,
-                    sensitivityPerFullSwipe = 360f,
-                    modifier = Modifier.testTag("adjust_hsl_hue_slider")
-                )
-
-                InfiniteSlider(
-                    value = activeSatShift,
-                    onValueChange = { newSat ->
-                        updateActiveHslTarget(activeHueShift, newSat)
-                    },
-                    onValueChangeFinished = onEndTransaction,
-                    label = "Saturation (${(activeSatShift * 100f).roundToInt()}%)",
-                    minValue = -1f,
-                    maxValue = 1f,
-                    sensitivityPerFullSwipe = 2f,
-                    modifier = Modifier.testTag("adjust_hsl_saturation_slider")
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val formatted = when (activeParam) {
-                        AdjustParam.HUE -> "${currentVal.roundToInt()}°"
-                        else -> "${(currentVal * 100).roundToInt()}"
-                    }
-                    Text(
-                        text = "${activeParam.label}: $formatted",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    TextButton(
-                        onClick = onResetAdjustments,
-                        colors = studioTextButtonColors()
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset")
-                    }
-                }
-
-                InfiniteSlider(
-                    value = currentVal,
-                    onValueChange = { v ->
-                        onUpdateAdjustments { prev ->
-                            when (activeParam) {
-                                AdjustParam.EXPOSURE -> prev.copy(exposure = v)
-                                AdjustParam.CONTRAST -> prev.copy(contrast = v)
-                                AdjustParam.SATURATION -> prev.copy(saturation = v)
-                                AdjustParam.HUE -> prev.copy(hue = v)
-                                AdjustParam.HSL -> prev
-                                AdjustParam.SHARPNESS -> prev.copy(sharpness = v)
-                                AdjustParam.VIGNETTE -> prev.copy(vignette = v)
-                                AdjustParam.WARMTH -> prev.copy(warmth = v)
-                            }
-                        }
-                    },
-                    onValueChangeFinished = onEndTransaction,
-                    label = activeParam.label,
-                    minValue = activeParam.min,
-                    maxValue = activeParam.max,
-                    sensitivityPerFullSwipe = (activeParam.max - activeParam.min),
-                    modifier = Modifier.testTag("adjust_slider")
-                )
             }
         }
     }
@@ -3577,379 +3137,6 @@ fun RotateTransformPanel(
             }
             OutlinedButton(onClick = { onRotateBy(90f); onEndTransaction() }, colors = studioOutlinedButtonColors()) {
                 Text("+90°")
-            }
-        }
-    }
-}
-
-@Composable
-fun PositionToolPanel(
-    selectedLayer: EditorLayer?,
-    onAlign: (CanvasAlignAction) -> Unit,
-    onFlipHorizontal: (String) -> Unit = {},
-    onFlipVertical: (String) -> Unit = {},
-    onFitToCanvas: () -> Unit = {},
-    onFillCanvas: () -> Unit = {}
-) {
-    val enabled = selectedLayer != null && !selectedLayer.locked
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .testTag("position_tool_panel"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.LEFT,
-                contentDescription = "Align Left",
-                testTag = "position_align_left",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.LEFT) }
-            )
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.CENTER_X,
-                contentDescription = "Align Horizontal Center",
-                testTag = "position_align_center_x",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.CENTER_X) }
-            )
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.RIGHT,
-                contentDescription = "Align Right",
-                testTag = "position_align_right",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.RIGHT) }
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.TOP,
-                contentDescription = "Align Top",
-                testTag = "position_align_top",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.TOP) }
-            )
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.CENTER_Y,
-                contentDescription = "Align Vertical Center",
-                testTag = "position_align_center_y",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.CENTER_Y) }
-            )
-            PositionAlignCircleButton(
-                action = CanvasAlignAction.BOTTOM,
-                contentDescription = "Align Bottom",
-                testTag = "position_align_bottom",
-                enabled = enabled,
-                onClick = { onAlign(CanvasAlignAction.BOTTOM) }
-            )
-        }
-
-        // Flip H | Flip V | Fit | Fill (moved from Format)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PositionBottomActionItem(
-                label = "Flip H",
-                selected = selectedLayer?.flipHorizontal == true,
-                enabled = enabled,
-                tag = "position_flip_h_button",
-                modifier = Modifier.weight(1f),
-                onClick = { selectedLayer?.let { onFlipHorizontal(it.id) } },
-                iconContent = { tint -> PositionFlipHorizontalIcon(tint = tint) }
-            )
-            PositionBottomActionItem(
-                label = "Flip V",
-                selected = selectedLayer?.flipVertical == true,
-                enabled = enabled,
-                tag = "position_flip_v_button",
-                modifier = Modifier.weight(1f),
-                onClick = { selectedLayer?.let { onFlipVertical(it.id) } },
-                iconContent = { tint -> PositionFlipVerticalIcon(tint = tint) }
-            )
-            PositionBottomActionItem(
-                label = "Fit",
-                selected = selectedLayer?.fitSnapshot?.mode == "FIT",
-                enabled = enabled,
-                tag = "position_fit_button",
-                modifier = Modifier.weight(1f),
-                onClick = onFitToCanvas,
-                iconContent = { tint -> PositionFitBoxIcon(tint = tint) }
-            )
-            PositionBottomActionItem(
-                label = "Fill",
-                selected = selectedLayer?.fitSnapshot?.mode == "FILL",
-                enabled = enabled,
-                tag = "position_fill_button",
-                modifier = Modifier.weight(1f),
-                onClick = onFillCanvas,
-                iconContent = { tint -> PositionFillBoxIcon(tint = tint) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun PositionBottomActionItem(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    tag: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-    iconContent: @Composable (Color) -> Unit
-) {
-    val styleColors = StudioStyleTheme.colors
-    val tint = if (enabled) styleColors.ink else styleColors.ink.copy(alpha = 0.35f)
-    val tileMod = if (selected) {
-        modifier.neumorphicRaised(
-            cornerRadius = 12.dp,
-            surfaceOverride = styleColors.minimalistPrimary.copy(alpha = if (styleColors.isDark) 0.22f else 0.14f),
-            selectedBorderColor = styleColors.minimalistPrimary.copy(alpha = 0.70f)
-        )
-    } else {
-        modifier.neumorphicRaised(cornerRadius = 12.dp)
-    }
-    Column(
-        modifier = tileMod
-            .clickable(enabled = enabled, onClick = onClick)
-            .minimumInteractiveComponentSize()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .semantics { contentDescription = label }
-            .testTag(tag),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        iconContent(tint)
-        Spacer(modifier = Modifier.height(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = tint,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun PositionFlipHorizontalIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val w = size.width
-        val h = size.height
-        val strokePx = 1.8.dp.toPx()
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.5f, h * 0.14f),
-            end = Offset(w * 0.5f, h * 0.86f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round
-        )
-        val leftTri = Path().apply {
-            moveTo(w * 0.12f, h * 0.24f)
-            lineTo(w * 0.38f, h * 0.5f)
-            lineTo(w * 0.12f, h * 0.76f)
-            close()
-        }
-        drawPath(path = leftTri, color = tint, style = Stroke(width = strokePx, join = StrokeJoin.Round))
-        val rightTri = Path().apply {
-            moveTo(w * 0.88f, h * 0.24f)
-            lineTo(w * 0.62f, h * 0.5f)
-            lineTo(w * 0.88f, h * 0.76f)
-            close()
-        }
-        drawPath(path = rightTri, color = tint, style = Stroke(width = strokePx, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-private fun PositionFlipVerticalIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val w = size.width
-        val h = size.height
-        val strokePx = 1.8.dp.toPx()
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.14f, h * 0.5f),
-            end = Offset(w * 0.86f, h * 0.5f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round
-        )
-        val topTri = Path().apply {
-            moveTo(w * 0.24f, h * 0.12f)
-            lineTo(w * 0.76f, h * 0.12f)
-            lineTo(w * 0.5f, h * 0.38f)
-            close()
-        }
-        drawPath(path = topTri, color = tint, style = Stroke(width = strokePx, join = StrokeJoin.Round))
-        val botTri = Path().apply {
-            moveTo(w * 0.24f, h * 0.88f)
-            lineTo(w * 0.76f, h * 0.88f)
-            lineTo(w * 0.5f, h * 0.62f)
-            close()
-        }
-        drawPath(path = botTri, color = tint, style = Stroke(width = strokePx, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-private fun PositionFitBoxIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val w = size.width
-        val h = size.height
-        val strokePx = 1.8.dp.toPx()
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.12f, h * 0.20f),
-            size = Size(w * 0.76f, h * 0.60f),
-            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-            style = Stroke(width = strokePx)
-        )
-        drawRect(
-            color = tint.copy(alpha = 0.38f),
-            topLeft = Offset(w * 0.28f, h * 0.23f),
-            size = Size(w * 0.44f, h * 0.54f)
-        )
-    }
-}
-
-@Composable
-private fun PositionFillBoxIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val w = size.width
-        val h = size.height
-        val strokePx = 1.8.dp.toPx()
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.12f, h * 0.20f),
-            size = Size(w * 0.76f, h * 0.60f),
-            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-            style = Stroke(width = strokePx)
-        )
-        drawRect(
-            color = tint.copy(alpha = 0.42f),
-            topLeft = Offset(w * 0.16f, h * 0.24f),
-            size = Size(w * 0.68f, h * 0.52f)
-        )
-    }
-}
-
-@Composable
-private fun PositionAlignCircleButton(
-    action: CanvasAlignAction,
-    contentDescription: String,
-    testTag: String,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val styleColors = StudioStyleTheme.colors
-    val iconTint = if (enabled) styleColors.ink else styleColors.ink.copy(alpha = 0.35f)
-    Box(
-        modifier = Modifier
-            .size(54.dp)
-            .neumorphicRaised(cornerRadius = 27.dp)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription }
-            .testTag(testTag)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.size(26.dp)) {
-                val w = size.width
-                val h = size.height
-                val strokePx = 2.4.dp.toPx()
-                val headPx = 4.8.dp.toPx()
-
-                fun drawArrowH(xStart: Float, xTip: Float, y: Float) {
-                    drawLine(
-                        color = iconTint,
-                        start = Offset(xStart, y),
-                        end = Offset(xTip, y),
-                        strokeWidth = strokePx,
-                        cap = StrokeCap.Round
-                    )
-                    val dir = if (xTip > xStart) -1f else 1f
-                    val path = Path().apply {
-                        moveTo(xTip + dir * headPx, y - headPx * 0.85f)
-                        lineTo(xTip, y)
-                        lineTo(xTip + dir * headPx, y + headPx * 0.85f)
-                    }
-                    drawPath(
-                        path = path,
-                        color = iconTint,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-
-                fun drawArrowV(x: Float, yStart: Float, yTip: Float) {
-                    drawLine(
-                        color = iconTint,
-                        start = Offset(x, yStart),
-                        end = Offset(x, yTip),
-                        strokeWidth = strokePx,
-                        cap = StrokeCap.Round
-                    )
-                    val dir = if (yTip > yStart) -1f else 1f
-                    val path = Path().apply {
-                        moveTo(x - headPx * 0.85f, yTip + dir * headPx)
-                        lineTo(x, yTip)
-                        lineTo(x + headPx * 0.85f, yTip + dir * headPx)
-                    }
-                    drawPath(
-                        path = path,
-                        color = iconTint,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-
-                when (action) {
-                    CanvasAlignAction.LEFT -> {
-                        val barX = w * 0.14f
-                        drawLine(iconTint, Offset(barX, h * 0.16f), Offset(barX, h * 0.84f), strokePx, StrokeCap.Round)
-                        drawArrowH(w * 0.86f, barX + strokePx * 1.4f, h * 0.5f)
-                    }
-                    CanvasAlignAction.CENTER_X -> {
-                        val midX = w * 0.5f
-                        drawLine(iconTint, Offset(midX, h * 0.14f), Offset(midX, h * 0.86f), strokePx, StrokeCap.Round)
-                        drawArrowH(w * 0.06f, midX - strokePx * 1.3f, h * 0.5f)
-                        drawArrowH(w * 0.94f, midX + strokePx * 1.3f, h * 0.5f)
-                    }
-                    CanvasAlignAction.RIGHT -> {
-                        val barX = w * 0.86f
-                        drawLine(iconTint, Offset(barX, h * 0.16f), Offset(barX, h * 0.84f), strokePx, StrokeCap.Round)
-                        drawArrowH(w * 0.14f, barX - strokePx * 1.4f, h * 0.5f)
-                    }
-                    CanvasAlignAction.TOP -> {
-                        val barY = h * 0.14f
-                        drawLine(iconTint, Offset(w * 0.16f, barY), Offset(w * 0.84f, barY), strokePx, StrokeCap.Round)
-                        drawArrowV(w * 0.5f, h * 0.86f, barY + strokePx * 1.4f)
-                    }
-                    CanvasAlignAction.CENTER_Y -> {
-                        val midY = h * 0.5f
-                        drawLine(iconTint, Offset(w * 0.14f, midY), Offset(w * 0.86f, midY), strokePx, StrokeCap.Round)
-                        drawArrowV(w * 0.5f, h * 0.06f, midY - strokePx * 1.3f)
-                        drawArrowV(w * 0.5f, h * 0.94f, midY + strokePx * 1.3f)
-                    }
-                    CanvasAlignAction.BOTTOM -> {
-                        val barY = h * 0.86f
-                        drawLine(iconTint, Offset(w * 0.16f, barY), Offset(w * 0.84f, barY), strokePx, StrokeCap.Round)
-                        drawArrowV(w * 0.5f, h * 0.14f, barY - strokePx * 1.4f)
-                    }
-                }
             }
         }
     }

@@ -137,9 +137,6 @@ android {
     compose = true
     buildConfig = true
   }
-  androidResources {
-    noCompress += "onnx"
-  }
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
@@ -232,7 +229,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
-  implementation(libs.onnxruntime.android)
+  // implementation(libs.onnxruntime.android)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -56,7 +57,6 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
@@ -69,7 +69,6 @@ import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Save
@@ -78,7 +77,6 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Texture
 import androidx.compose.material.icons.rounded.Title
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -168,13 +166,10 @@ import com.example.model.ImageLayer
 import com.example.model.TextAlignOption
 import com.example.model.TextLayer
 import com.example.ui.ExportCropSessionState
-import com.example.ui.components.CompatibilityReportDialog
 import com.example.ui.ExportFeedbackState
 import com.example.ui.EyedropperTarget
 import com.example.ui.StudioViewModel
 import com.example.ui.ToolDrawerTab
-import com.example.ui.components.AdjustToolPanel
-import com.example.ui.components.BgRemoveToolPanel
 import com.example.ui.components.ColorToolPanel
 import com.example.ui.components.DrawBottomWorkspace
 import com.example.ui.components.DrawerDragCloseHandle
@@ -191,7 +186,6 @@ import com.example.ui.components.LayersSideDrawer
 import com.example.ui.components.MyProjectsSideDrawer
 import com.example.ui.components.OutlineToolPanel
 import com.example.ui.components.PendingPhotoCropOverlay
-import com.example.ui.components.PositionToolPanel
 import com.example.ui.components.RotateTransformPanel
 import com.example.ui.components.SpacingToolPanel
 import com.example.ui.components.StretchToolPanel
@@ -224,8 +218,7 @@ fun EditorScreen(
     onPickBackgroundImageDirect: () -> Unit = {},
     onOpenFontLibrary: () -> Unit,
     onImportFontsClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) },
-    onImportArchiveClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) },
-    onImportBgModelsClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.MODELS_ONLY) }
+    onImportArchiveClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,18 +255,6 @@ fun EditorScreen(
     val outlineDraftAccents by viewModel.outlineDraftAccents.collectAsStateWithLifecycle()
     val activeOutlineDetailMode by viewModel.activeOutlineDetailMode.collectAsStateWithLifecycle()
     val isCreatorViewActive by viewModel.isCreatorViewActive.collectAsStateWithLifecycle()
-
-    val isRemovingBackground by viewModel.isRemovingBackground.collectAsStateWithLifecycle()
-    val bgModels by viewModel.bgModels.collectAsStateWithLifecycle()
-    val selectedBgModelId by viewModel.selectedBgModelId.collectAsStateWithLifecycle()
-    val runningBgModelId by viewModel.runningBgModelId.collectAsStateWithLifecycle()
-    val appliedBgModelId by viewModel.appliedBgModelId.collectAsStateWithLifecycle()
-    val bgRemovalStatusText by viewModel.bgRemovalStatusText.collectAsStateWithLifecycle()
-    val isImportingBgModels by viewModel.isImportingBgModels.collectAsStateWithLifecycle()
-    val lastBgQualityScore by viewModel.lastBgQualityScore.collectAsStateWithLifecycle()
-    val bgRemovalProgress by viewModel.bgRemovalProgress.collectAsStateWithLifecycle()
-    val compatibilityReports by viewModel.compatibilityReports.collectAsStateWithLifecycle()
-    val checkingCompatibilityModelId by viewModel.checkingCompatibilityModelId.collectAsStateWithLifecycle()
     val drawState by viewModel.drawState.collectAsStateWithLifecycle()
     val activeDrawingLayerId by viewModel.activeDrawingLayerId.collectAsStateWithLifecycle()
     val activeDrawingBitmap by viewModel.activeDrawingBitmap.collectAsStateWithLifecycle()
@@ -287,7 +268,6 @@ fun EditorScreen(
 
     var showTopAddMenu by remember { mutableStateOf(false) }
     var inspectingSavedItem by remember { mutableStateOf<SavedMediaItem?>(null) }
-    var inspectingCompatModelId by remember { mutableStateOf<String?>(null) }
     var pendingHideTab by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val density = LocalDensity.current
@@ -313,9 +293,6 @@ fun EditorScreen(
             }
             isEditingFillMedia -> {
                 viewModel.setEditingFillMedia(false)
-            }
-            inspectingCompatModelId != null -> {
-                inspectingCompatModelId = null
             }
             inspectingSavedItem != null -> {
                 inspectingSavedItem = null
@@ -452,26 +429,22 @@ fun EditorScreen(
                 val isPhotoSelected = selectedLayer is ImageLayer || isGroupPhotoMode
                 val visibleBottomToolCount = when {
                     isInTextMode -> listOf("dock_font", "dock_color", "dock_format", "dock_outline", "dock_spacing", "dock_texture", "dock_stretch")
-                    isPhotoSelected -> listOf("dock_color", "dock_adjust", "dock_texture", "dock_outline", "dock_stretch", "dock_draw")
+                    isPhotoSelected -> listOf("dock_color", "dock_texture", "dock_outline", "dock_stretch", "dock_draw")
                     selectedLayer is GroupLayer -> emptyList()
                     else -> listOf("dock_photo", "dock_text_plus", "dock_draw")
                 }.count { it !in settings.hiddenTabIds }
-                val isTopTabDrawerOpen = activeToolDrawer == ToolDrawerTab.REMOVE ||
-                    activeToolDrawer == ToolDrawerTab.POSITION
                 val isDrawModeActive = activeToolDrawer == ToolDrawerTab.DRAW
-                val hideBottomDockArea = isTopTabDrawerOpen || isDrawModeActive
+                val hideBottomDockArea = isDrawModeActive
                 val bottomBarReserveDp = when {
-                    isTopTabDrawerOpen -> 16.dp
                     isDrawModeActive -> 148.dp
                     visibleBottomToolCount > 4 -> 138.dp
                     else -> 96.dp
                 }
                 val maxSafeDrawerHeight = (availH - topBarHeightDp - bottomBarReserveDp - 24.dp).coerceAtLeast(96.dp)
                 val dockedPanelHeight = when (activeToolDrawer) {
-                    ToolDrawerTab.POSITION -> (availH * 0.34f).coerceIn(206.dp, 252.dp)
                     ToolDrawerTab.FORMAT -> (availH * 0.24f).coerceIn(148.dp, 180.dp)
                     ToolDrawerTab.OUTLINE -> (availH * 0.39f).coerceIn(232.dp, 300.dp)
-                    ToolDrawerTab.REMOVE -> (availH * 0.42f).coerceIn(244.dp, 320.dp)
+                    ToolDrawerTab.STRETCH -> 108.dp
                     else -> (availH * 0.25f).coerceIn(156.dp, 192.dp)
                 }.coerceAtMost(maxSafeDrawerHeight)
 
@@ -586,18 +559,6 @@ fun EditorScreen(
                                 )
                                 add(
                                     TopBarControlSpec(
-                                        id = "top_remove",
-                                        icon = Icons.Rounded.AutoFixHigh,
-                                        label = "REMOVE",
-                                        enabled = true,
-                                        highlighted = isRemovingBackground || activeToolDrawer == ToolDrawerTab.REMOVE,
-                                        highlightColor = StudioAmber,
-                                        tag = "top_tool_remove",
-                                        onClick = { viewModel.onTopRemoveTabClicked() }
-                                    )
-                                )
-                                add(
-                                    TopBarControlSpec(
                                         id = "top_crop",
                                         icon = Icons.Rounded.Crop,
                                         label = "Crop",
@@ -606,18 +567,6 @@ fun EditorScreen(
                                         highlightColor = StudioAmber,
                                         tag = "top_tool_crop",
                                         onClick = { viewModel.openCropWorkspace(density = density.density) }
-                                    )
-                                )
-                                add(
-                                    TopBarControlSpec(
-                                        id = "top_position",
-                                        icon = Icons.Rounded.OpenWith,
-                                        label = "Position",
-                                        enabled = hasSelection,
-                                        highlighted = activeToolDrawer == ToolDrawerTab.POSITION,
-                                        highlightColor = StudioAmber,
-                                        tag = "top_tool_position",
-                                        onClick = { viewModel.openToolDrawer(ToolDrawerTab.POSITION) }
                                     )
                                 )
                                 add(
@@ -697,7 +646,6 @@ fun EditorScreen(
                                 isZoomMode = isZoomMode,
                                 isCropMode = false,
                                 isStretchMode = activeToolDrawer == ToolDrawerTab.STRETCH,
-                                isPositionMode = activeToolDrawer == ToolDrawerTab.POSITION,
                                 isEditingFillMedia = isEditingFillMedia,
                                 isCreatorViewActive = isCreatorViewActive,
                                 creatorViewMaskColorArgb = settings.creatorViewColorArgb,
@@ -847,54 +795,12 @@ fun EditorScreen(
                             }
                         }
 
-                        if (activeToolDrawer == ToolDrawerTab.REMOVE) {
-                            val removeShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                            CollapsibleBottomDrawerSurface(
-                                drawerKey = activeToolDrawer,
-                                expandedHeight = dockedPanelHeight,
-                                shape = removeShape,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .imePadding()
-                                    .navigationBarsPadding()
-                            ) {
-                                BgRemoveToolPanel(
-                                    models = bgModels,
-                                    selectedModelId = selectedBgModelId,
-                                    runningModelId = runningBgModelId,
-                                    appliedModelId = appliedBgModelId,
-                                    isRemoving = isRemovingBackground,
-                                    isImporting = isImportingBgModels,
-                                    hasSelectedImage = selectedLayer is ImageLayer,
-                                    statusText = bgRemovalStatusText,
-                                    qualityScore = lastBgQualityScore,
-                                    bgRemovalProgress = bgRemovalProgress,
-                                    compatibilityReports = compatibilityReports,
-                                    onImportClick = onImportBgModelsClick,
-                                    onProcessOrApplyClick = { viewModel.applyOrProcessSelectedBgModel() },
-                                    onCancelClick = { viewModel.cancelBgRemoval() },
-                                    onSelectModel = { viewModel.selectBgRemovalModel(it) },
-                                    onCycleNormalization = { viewModel.cycleBgModelNormalization(it) },
-                                    onDeleteModel = { viewModel.deleteImportedBgModel(it) },
-                                    onInspectCompatibility = { modelId ->
-                                        viewModel.inspectModelCompatibility(modelId)
-                                        inspectingCompatModelId = modelId
-                                    },
-                                    onOpenEraserClick = { viewModel.openBgRemoveEraserWorkspace(density = density.density) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            }
-                        }
-
                         // Docked Tool Option Panel floating at the bottom edge of the middle canvas Box
                         if (activeToolDrawer != ToolDrawerTab.NONE &&
                             activeToolDrawer != ToolDrawerTab.TEXT &&
                             activeToolDrawer != ToolDrawerTab.FONT &&
                             activeToolDrawer != ToolDrawerTab.THREE_D &&
                             activeToolDrawer != ToolDrawerTab.LINE_SPACING &&
-                            activeToolDrawer != ToolDrawerTab.REMOVE &&
                             activeToolDrawer != ToolDrawerTab.DRAW &&
                             activeToolDrawer != ToolDrawerTab.ERASER &&
                             activeToolDrawer != ToolDrawerTab.CROP
@@ -904,12 +810,7 @@ fun EditorScreen(
                                 drawerKey = activeToolDrawer,
                                 expandedHeight = dockedPanelHeight,
                                 shape = dockedShape,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .then(
-                                        if (isTopTabDrawerOpen) Modifier.imePadding().navigationBarsPadding()
-                                        else Modifier
-                                    )
+                                modifier = Modifier.align(Alignment.BottomCenter)
                             ) {
                                     Column(
                                         modifier = Modifier
@@ -986,54 +887,7 @@ fun EditorScreen(
                                                 onDone = { viewModel.closeToolDrawer() }
                                             )
                                         }
-                                        ToolDrawerTab.POSITION -> {
-                                            PositionToolPanel(
-                                                selectedLayer = selectedLayer,
-                                                onAlign = { action ->
-                                                    viewModel.alignSelectedLayerToCanvas(
-                                                        action = action,
-                                                        canvasWpx = canvasViewportSizePx.first,
-                                                        canvasHpx = canvasViewportSizePx.second,
-                                                        density = density.density
-                                                    )
-                                                },
-                                                onFlipHorizontal = { id ->
-                                                    viewModel.flipLayerHorizontal(id)
-                                                },
-                                                onFlipVertical = { id ->
-                                                    viewModel.flipLayerVertical(id)
-                                                },
-                                                onFitToCanvas = {
-                                                    viewModel.fitSelectedLayerToCanvas(
-                                                        fill = false,
-                                                        canvasWpx = canvasViewportSizePx.first,
-                                                        canvasHpx = canvasViewportSizePx.second,
-                                                        density = density.density
-                                                    )
-                                                },
-                                                onFillCanvas = {
-                                                    viewModel.fitSelectedLayerToCanvas(
-                                                        fill = true,
-                                                        canvasWpx = canvasViewportSizePx.first,
-                                                        canvasHpx = canvasViewportSizePx.second,
-                                                        density = density.density
-                                                    )
-                                                }
-                                            )
-                                        }
                                         ToolDrawerTab.TEXT -> Unit
-                                        ToolDrawerTab.ADJUST -> {
-                                            val adjustHslPickedColorArgb by viewModel.adjustHslPickedColorArgb.collectAsStateWithLifecycle()
-                                            AdjustToolPanel(
-                                                selectedImageLayer = selectedImageLayer,
-                                                onUpdateAdjustments = { viewModel.updateSelectedImageAdjustments(it) },
-                                                onResetAdjustments = { viewModel.resetSelectedImageAdjustments() },
-                                                onEndTransaction = { viewModel.endTransformTransaction() },
-                                                pickedHslColorArgb = adjustHslPickedColorArgb,
-                                                onSelectHslPickedColor = { viewModel.setAdjustHslPickedColor(it) },
-                                                onLaunchHslEyedropper = { viewModel.startEyedropper(EyedropperTarget.ADJUST_HSL_COLOR) }
-                                            )
-                                        }
                                         ToolDrawerTab.ROTATE -> {
                                             RotateTransformPanel(
                                                 selectedLayer = selectedLayer,
@@ -1095,7 +949,6 @@ fun EditorScreen(
                                         }
                                         ToolDrawerTab.LINE_SPACING,
                                         ToolDrawerTab.THREE_D,
-                                        ToolDrawerTab.REMOVE,
                                         ToolDrawerTab.DRAW,
                                         ToolDrawerTab.ERASER,
                                         ToolDrawerTab.CROP,
@@ -1249,17 +1102,6 @@ fun EditorScreen(
                                         selected = activeToolDrawer == ToolDrawerTab.COLOR,
                                         tag = "bottom_tool_color",
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.COLOR) }
-                                    ),
-                                    DockToolSpec(
-                                        id = "dock_adjust",
-                                        icon = Icons.Rounded.Tune,
-                                        label = "Adjust",
-                                        selected = activeToolDrawer == ToolDrawerTab.ADJUST,
-                                        tag = "bottom_tool_adjust",
-                                        onClick = {
-                                            viewModel.ensureImageLayerSelectedForAdjust()
-                                            viewModel.openToolDrawer(ToolDrawerTab.ADJUST)
-                                        }
                                     ),
                                     DockToolSpec(
                                         id = "dock_texture",
@@ -1675,18 +1517,6 @@ fun EditorScreen(
                         context.startActivity(Intent.createChooser(shareIntent, "Share"))
                     }
                 }
-            )
-        }
-
-        val compatReport = inspectingCompatModelId?.let { targetId ->
-            compatibilityReports[targetId]
-        }
-        if (compatReport != null) {
-            CompatibilityReportDialog(
-                report = compatReport,
-                isRunningCheck = checkingCompatibilityModelId == compatReport.modelId,
-                onRunFullCheck = { viewModel.runFullCompatibilityCheckForModel(compatReport.modelId) },
-                onDismiss = { inspectingCompatModelId = null }
             )
         }
 
@@ -2120,12 +1950,14 @@ private fun BottomDockPageGrid(
     holdHideEnabled: Boolean,
     onRequestHideTab: (String, String) -> Unit
 ) {
+    val minGridHeight = (cellHeight * rows + 6.dp * (rows - 1).coerceAtLeast(0) + 12.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = minGridHeight)
             .padding(horizontal = outerPad, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
     ) {
         val rowChunks = pageItems.chunked(cols)
         for (r in 0 until rows) {

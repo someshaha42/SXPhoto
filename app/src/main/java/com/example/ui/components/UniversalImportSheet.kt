@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -79,7 +78,6 @@ import com.example.importer.UniversalImportUiState
 import com.example.ui.theme.MinimalistRoyalBlue
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioPurple
 import com.example.ui.theme.StudioStyleTheme
 import com.example.ui.theme.glassSurface
@@ -170,7 +168,6 @@ fun UniversalImportSheet(
                     val contextLabel = when (state.context) {
                         UniversalImportContext.ALL -> stringResource(R.string.universal_import_context_all)
                         UniversalImportContext.FONTS_ONLY -> stringResource(R.string.universal_import_context_fonts)
-                        UniversalImportContext.MODELS_ONLY -> stringResource(R.string.universal_import_context_models)
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -220,7 +217,7 @@ fun UniversalImportSheet(
                 }
             }
 
-            // Tabs: ZIP | Text | ONNX | File
+            // Tabs: ZIP | Text | File
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -380,31 +377,10 @@ fun UniversalImportSheet(
                         fonts = state.fontItems,
                         selectedIds = state.selectedItemIds,
                         hasSelection = hasSelection,
-                        importContext = state.context,
                         isAllFilesAccessGranted = state.isAllFilesAccessGranted,
                         dateFormatter = dateFormatter,
                         enabled = !state.isImporting,
                         onSelectAll = { onSelectAllVisible(state.fontItems) },
-                        onImportItem = onImportItem,
-                        onToggleSelection = onToggleSelection,
-                        onOpenSystemFilePicker = onOpenSystemFilePicker,
-                        onRequestAllFilesAccess = onRequestAllFilesAccess,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                }
-
-                UniversalImportTab.ONNX -> {
-                    OnnxModelsTabContent(
-                        models = state.onnxItems,
-                        selectedIds = state.selectedItemIds,
-                        hasSelection = hasSelection,
-                        importContext = state.context,
-                        isAllFilesAccessGranted = state.isAllFilesAccessGranted,
-                        dateFormatter = dateFormatter,
-                        enabled = !state.isImporting,
-                        onSelectAll = { onSelectAllVisible(state.onnxItems) },
                         onImportItem = onImportItem,
                         onToggleSelection = onToggleSelection,
                         onOpenSystemFilePicker = onOpenSystemFilePicker,
@@ -650,7 +626,6 @@ private fun TextFontsTabContent(
     fonts: List<ImportableFileItem>,
     selectedIds: Set<String>,
     hasSelection: Boolean,
-    importContext: UniversalImportContext,
     isAllFilesAccessGranted: Boolean,
     dateFormatter: SimpleDateFormat,
     enabled: Boolean,
@@ -678,7 +653,7 @@ private fun TextFontsTabContent(
                 fontWeight = FontWeight.Bold,
                 color = style.ink
             )
-            if (fonts.isNotEmpty() && importContext != UniversalImportContext.MODELS_ONLY) {
+            if (fonts.isNotEmpty()) {
                 TextButton(
                     onClick = onSelectAll,
                     enabled = enabled,
@@ -694,14 +669,7 @@ private fun TextFontsTabContent(
             }
         }
 
-        if (importContext == UniversalImportContext.MODELS_ONLY) {
-            EmptyImportStateCard(
-                message = "Model import mode only imports .onnx models and archives containing .onnx models. Switch to ZIP, ONNX, or File.",
-                showAllFilesCta = false,
-                onRequestAllFilesAccess = onRequestAllFilesAccess,
-                onOpenSystemFilePicker = onOpenSystemFilePicker
-            )
-        } else if (fonts.isEmpty()) {
+        if (fonts.isEmpty()) {
             EmptyImportStateCard(
                 message = "No .ttf font files found in accessible storage.",
                 showAllFilesCta = !isAllFilesAccessGranted,
@@ -718,100 +686,6 @@ private fun TextFontsTabContent(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(fonts, key = { it.id }) { item ->
-                    val isSelected = item.id in selectedIds
-                    ImportableFileRow(
-                        item = item,
-                        isSelected = isSelected,
-                        dateFormatter = dateFormatter,
-                        enabled = enabled,
-                        onToggleSelection = { onToggleSelection(item.id) },
-                        onClick = {
-                            if (hasSelection) {
-                                onToggleSelection(item.id)
-                            } else {
-                                onImportItem(item)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OnnxModelsTabContent(
-    models: List<ImportableFileItem>,
-    selectedIds: Set<String>,
-    hasSelection: Boolean,
-    importContext: UniversalImportContext,
-    isAllFilesAccessGranted: Boolean,
-    dateFormatter: SimpleDateFormat,
-    enabled: Boolean,
-    onSelectAll: () -> Unit,
-    onImportItem: (ImportableFileItem) -> Unit,
-    onToggleSelection: (String) -> Unit,
-    onOpenSystemFilePicker: () -> Unit,
-    onRequestAllFilesAccess: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val style = StudioStyleTheme.colors
-
-    Column(
-        modifier = modifier.testTag("universal_import_onnx_panel"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "ONNX Models (.onnx) • ${models.size}",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = style.ink
-            )
-            if (models.isNotEmpty() && importContext != UniversalImportContext.FONTS_ONLY) {
-                TextButton(
-                    onClick = onSelectAll,
-                    enabled = enabled,
-                    colors = studioTextButtonColors(),
-                    modifier = Modifier.testTag("universal_import_select_all_button")
-                ) {
-                    Text(
-                        text = if (models.all { it.id in selectedIds }) "Unselect" else "Select All",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        if (importContext == UniversalImportContext.FONTS_ONLY) {
-            EmptyImportStateCard(
-                message = "Font import mode only imports .ttf fonts and .zip archives containing fonts. Switch to Text, ZIP, or File.",
-                showAllFilesCta = false,
-                onRequestAllFilesAccess = onRequestAllFilesAccess,
-                onOpenSystemFilePicker = onOpenSystemFilePicker
-            )
-        } else if (models.isEmpty()) {
-            EmptyImportStateCard(
-                message = "No .onnx model files found in accessible storage.",
-                showAllFilesCta = !isAllFilesAccessGranted,
-                onRequestAllFilesAccess = onRequestAllFilesAccess,
-                onOpenSystemFilePicker = onOpenSystemFilePicker
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("universal_import_onnx_list"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(models, key = { it.id }) { item ->
                     val isSelected = item.id in selectedIds
                     ImportableFileRow(
                         item = item,
@@ -958,14 +832,7 @@ private fun FileBrowserTabContent(
         }
 
         if (listing.directories.isEmpty() && listing.files.isEmpty()) {
-            val emptyHint = when (state.context) {
-                UniversalImportContext.FONTS_ONLY ->
-                    "No folders or files with .ttf or .zip resources found here."
-                UniversalImportContext.MODELS_ONLY ->
-                    "No folders or files with .onnx or .zip resources found here."
-                UniversalImportContext.ALL ->
-                    "No folders or files with .zip, .ttf, or .onnx resources found here."
-            }
+            val emptyHint = "No folders or files with .ttf or .zip resources found here."
             EmptyImportStateCard(
                 message = emptyHint,
                 showAllFilesCta = !state.isAllFilesAccessGranted && listing.breadcrumbs.isEmpty(),
@@ -1067,8 +934,7 @@ private fun ImportableFileRow(
     val style = StudioStyleTheme.colors
     val (iconVector, accentColor) = when {
         item.kind.isArchive -> Icons.Rounded.FolderZip to MinimalistRoyalBlue
-        item.kind.isFont -> Icons.Rounded.FontDownload to StudioPurple
-        else -> Icons.Rounded.AutoFixHigh to StudioEmerald
+        else -> Icons.Rounded.FontDownload to StudioPurple
     }
 
     Row(

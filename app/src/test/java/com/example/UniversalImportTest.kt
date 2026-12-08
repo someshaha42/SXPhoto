@@ -24,7 +24,6 @@ import com.example.importer.UniversalImportContext
 import com.example.importer.UniversalImportTab
 import com.example.importer.UniversalStorageBrowser
 import com.example.ui.StudioViewModel
-import com.example.ui.components.BgRemoveToolPanel
 import com.example.ui.components.FontLibrarySheet
 import com.example.ui.components.UniversalImportSheet
 import com.example.ui.screens.HomeScreen
@@ -158,8 +157,8 @@ class UniversalImportTest {
                 setLastModified(3_500_000L)
             }
 
-            val modelOnnx = File(dl, "rmbg_test.onnx").apply {
-                writeBytes(buildMinimalOnnxModelProto("input", 320L, 320L))
+            File(dl, "ignored_model.onnx").apply {
+                writeBytes(ByteArray(64))
                 setLastModified(4_500_000L)
             }
 
@@ -197,7 +196,7 @@ class UniversalImportTest {
             }
             composeRule.waitForIdle()
 
-            // Tabs: ZIP, Text, ONNX, File (No "All" tab)
+            // Tabs: ZIP, Text, File (No "ONNX" or "All" tab)
             composeRule.onNodeWithTag("universal_import_tab_zip")
                 .assertIsDisplayed()
                 .assertTextEquals("ZIP")
@@ -205,8 +204,7 @@ class UniversalImportTest {
                 .assertIsDisplayed()
                 .assertTextEquals("Text")
             composeRule.onNodeWithTag("universal_import_tab_onnx")
-                .assertIsDisplayed()
-                .assertTextEquals("ONNX")
+                .assertDoesNotExist()
             composeRule.onNodeWithTag("universal_import_tab_file")
                 .assertIsDisplayed()
                 .assertTextEquals("File")
@@ -241,7 +239,7 @@ class UniversalImportTest {
                 vm.universalImportState.value.archiveItems.map { it.displayName }
             )
 
-            // Switch to Text tab -> strictly TTF only
+            // Switch to Text tab -> strictly TTF only & supports checkbox multi-select (.onnx ignored)
             composeRule.onNodeWithTag("universal_import_tab_text").performClick()
             composeRule.waitForIdle()
             assertEquals(UniversalImportTab.TEXT, vm.universalImportState.value.activeTab)
@@ -251,20 +249,14 @@ class UniversalImportTest {
             )
             composeRule.onNodeWithTag("universal_import_item_Display.ttf").assertIsDisplayed()
             composeRule.onNodeWithTag("universal_import_item_Editorial.ttf").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("universal_import_item_ignored_model.onnx").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_ignored.otf").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_notes.txt").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_web.woff").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_web2.woff2").assertCountEquals(0)
             composeRule.onAllNodesWithTag("universal_import_item_collection.ttc").assertCountEquals(0)
 
-            // Switch to ONNX tab -> lists discovered .onnx models & supports checkbox multi-select
-            composeRule.onNodeWithTag("universal_import_tab_onnx").performClick()
-            composeRule.waitForIdle()
-            assertEquals(UniversalImportTab.ONNX, vm.universalImportState.value.activeTab)
-            assertEquals(listOf(modelOnnx.name), vm.universalImportState.value.onnxItems.map { it.displayName })
-            composeRule.onNodeWithTag("universal_import_item_${modelOnnx.name}").assertIsDisplayed()
-
-            composeRule.onNodeWithTag("universal_import_checkbox_${modelOnnx.name}").performClick()
+            composeRule.onNodeWithTag("universal_import_checkbox_${fontTtf.name}").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("universal_import_multi_select_bar").assertIsDisplayed()
             composeRule.onNodeWithTag("universal_import_selected_button").assertIsDisplayed()
@@ -277,9 +269,10 @@ class UniversalImportTest {
     fun fileTabFiltersRecursivelyShowsRelevantParentFoldersAndHidesUnrelatedMedia() {
         val sandboxRoot = createTempSandbox("recursive_file_tab")
         try {
-            val wwModels = File(sandboxRoot, "WW/Models").apply { mkdirs() }
-            File(wwModels, "seg.onnx").writeBytes(buildMinimalOnnxModelProto("input", 320L, 320L))
-            File(wwModels, "vacation.jpg").writeBytes(ByteArray(64))
+            val packsDir = File(sandboxRoot, "Packs/Bundles").apply { mkdirs() }
+            File(packsDir, "bundle.zip").writeZipEntries(mapOf("a.ttf" to buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))))
+            File(packsDir, "ignored.onnx").writeBytes(ByteArray(64))
+            File(packsDir, "vacation.jpg").writeBytes(ByteArray(64))
 
             val dcimCamera = File(sandboxRoot, "DCIM/Camera").apply { mkdirs() }
             File(dcimCamera, "selfie.jpg").writeBytes(ByteArray(64))
@@ -293,44 +286,41 @@ class UniversalImportTest {
             val legacyOnly = File(sandboxRoot, "LegacyOnly").apply { mkdirs() }
             File(legacyOnly, "OldFont.otf").writeBytes(buildMinimalOtfBytes())
             File(legacyOnly, "OldPack.rar").writeBytes(ByteArray(16))
+            File(legacyOnly, "OnlyModel.onnx").writeBytes(ByteArray(32))
 
             File(sandboxRoot, "EmptyFolder").mkdirs()
 
             val browser = UniversalStorageBrowser(context) { listOf(sandboxRoot) }
 
-            // ALL context: exposes sandboxRoot -> WW & Fonts, hides DCIM/Music/EmptyFolder
+            // ALL context: exposes sandboxRoot -> Fonts & Packs, hides DCIM/Music/LegacyOnly/EmptyFolder
             val rootAll = browser.listFileDirectory(null, emptyList(), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
             assertEquals(1, rootAll.directories.size)
             val topDir = rootAll.directories.first()
 
             val insideRoot = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Fonts", "WW"), insideRoot.directories.map { it.name })
+            assertEquals(listOf("Fonts", "Packs"), insideRoot.directories.map { it.name })
             assertTrue(insideRoot.files.isEmpty())
 
-            // Navigate WW -> Models -> seg.onnx (vacation.jpg hidden)
-            val wwNode = insideRoot.directories.first { it.name == "WW" }
-            val insideWw = browser.listFileDirectory(wwNode, listOf(topDir, wwNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Models"), insideWw.directories.map { it.name })
+            // Navigate Packs -> Bundles -> bundle.zip (.onnx and .jpg hidden)
+            val packsNode = insideRoot.directories.first { it.name == "Packs" }
+            val insidePacks = browser.listFileDirectory(packsNode, listOf(topDir, packsNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertEquals(listOf("Bundles"), insidePacks.directories.map { it.name })
 
-            val modelsNode = insideWw.directories.first()
-            val insideModels = browser.listFileDirectory(modelsNode, listOf(topDir, wwNode, modelsNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
-            assertTrue(insideModels.directories.isEmpty())
-            assertEquals(listOf("seg.onnx"), insideModels.files.map { it.displayName })
+            val bundlesNode = insidePacks.directories.first()
+            val insideBundles = browser.listFileDirectory(bundlesNode, listOf(topDir, packsNode, bundlesNode), UniversalImportContext.ALL, ArchiveSortOrder.NEW)
+            assertTrue(insideBundles.directories.isEmpty())
+            assertEquals(listOf("bundle.zip"), insideBundles.files.map { it.displayName })
 
-            // Context awareness: FONTS_ONLY hides WW (contains only .onnx + .jpg), keeps Fonts
+            // Context awareness: FONTS_ONLY exposes Fonts and Packs (zip/ttf), hides LegacyOnly (otf/rar/onnx)
             val fontsOnlyLevel = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.FONTS_ONLY, ArchiveSortOrder.NEW)
-            assertEquals(listOf("Fonts"), fontsOnlyLevel.directories.map { it.name })
-
-            // Context awareness: MODELS_ONLY hides Fonts (contains only .otf), keeps WW
-            val modelsOnlyLevel = browser.listFileDirectory(topDir, listOf(topDir), UniversalImportContext.MODELS_ONLY, ArchiveSortOrder.NEW)
-            assertEquals(listOf("WW"), modelsOnlyLevel.directories.map { it.name })
+            assertEquals(listOf("Fonts", "Packs"), fontsOnlyLevel.directories.map { it.name })
         } finally {
             sandboxRoot.deleteRecursively()
         }
     }
 
     @Test
-    fun archiveExtractionRoutesFontsAndModelsByContextPreventsZipSlipAndAvoidsOverwrites() {
+    fun archiveExtractionImportsFontsPreventsZipSlipAndHandlesErrors() {
         val sandboxRoot = createTempSandbox("archive_routing")
         try {
             val vm = StudioViewModel(context as Application).apply {
@@ -338,24 +328,18 @@ class UniversalImportTest {
             }
             kotlinx.coroutines.runBlocking {
                 vm.fontRepository.initialize()
-                vm.bgModelRepository.initialize()
             }
 
             val initialFonts = vm.fonts.value.size
-            val initialModels = vm.bgModels.value.size
 
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
-            val otfBytes = buildMinimalOtfBytes()
-            val onnxBytes = buildMinimalOnnxModelProto("input", 512L, 512L)
-            val onnxBytesDifferent = buildMinimalOnnxModelProto("pixel_values", 1024L, 1024L)
 
-            // 1. Mixed ZIP archive imported from Home (ALL context) -> routes both fonts & models
-            val mixedZip = File(sandboxRoot, "mixed_bundle.zip").apply {
+            // 1. Mixed ZIP archive -> extracts TTF fonts, ignores .onnx/.sh/.jpg
+            File(sandboxRoot, "mixed_bundle.zip").apply {
                 writeZipEntries(
                     mapOf(
                         "deep/fonts/MySans.ttf" to ttfBytes,
-                        "deep/models/rmbg.onnx" to onnxBytes,
-                        "deep/models/rmbg.onnx.data" to ByteArray(64) { 0x2A },
+                        "deep/models/rmbg.onnx" to ByteArray(64) { 0x1A },
                         "deep/evil.sh" to "echo pwn".toByteArray(),
                         "deep/photo.jpg" to ByteArray(48)
                     )
@@ -369,18 +353,15 @@ class UniversalImportTest {
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 1, vm.fonts.value.size)
-            assertEquals(initialModels + 1, vm.bgModels.value.size)
-            val importedRmbg = vm.bgModels.value.first { it.fileName == "rmbg.onnx" }
-            assertTrue(File(importedRmbg.filePath).exists())
-            assertTrue(File(File(importedRmbg.filePath).parentFile, "rmbg.onnx.data").exists())
+            assertTrue(vm.fonts.value.any { it.fileName == "MySans.ttf" })
 
-            // 2. Context-filtered ZIP in FONTS_ONLY -> extracts ONLY .ttf, ignores .onnx inside same ZIP
+            // 2. ZIP in FONTS_ONLY -> extracts .ttf cleanly
             val ttfBytesDistinct = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
             val fontsOnlyZip = File(sandboxRoot, "mixed_fonts_only.zip").apply {
                 writeZipEntries(
                     mapOf(
                         "sub/Editorial.ttf" to ttfBytesDistinct,
-                        "sub/ignored_in_font_mode.onnx" to onnxBytesDifferent
+                        "sub/ignored_in_font_mode.onnx" to ByteArray(64)
                     )
                 )
             }
@@ -393,27 +374,8 @@ class UniversalImportTest {
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 2, vm.fonts.value.size)
-            assertEquals(initialModels + 1, vm.bgModels.value.size)
-            assertFalse(vm.bgModels.value.any { it.fileName == "ignored_in_font_mode.onnx" })
 
-            // 3. Direct ONNX conflict safety: importing another file named rmbg.onnx must NOT overwrite old one
-            val secondRmbg = File(sandboxRoot, "rmbg.onnx").apply {
-                writeBytes(onnxBytesDifferent)
-            }
-            val directRes = kotlinx.coroutines.runBlocking {
-                vm.bgModelRepository.importSingleOnnxFromPathOrUri(
-                    filePath = secondRmbg.absolutePath,
-                    contentUriString = null,
-                    displayName = "rmbg.onnx"
-                )
-            }
-            assertEquals(1, directRes.imported.size)
-            assertEquals(initialModels + 2, vm.bgModels.value.size)
-            val allFilePaths = vm.bgModels.value.map { it.filePath }
-            assertEquals(allFilePaths.distinct().size, allFilePaths.size)
-            assertNotEquals(importedRmbg.filePath, directRes.imported.first().filePath)
-
-            // 4. ZIP-Slip protection: archive containing ../escape.ttf is blocked
+            // 3. ZIP-Slip protection: archive containing ../escape.ttf is blocked
             val slipZip = File(sandboxRoot, "slip.zip").apply {
                 writeZipEntries(mapOf("../../escape.ttf" to ttfBytes))
             }
@@ -436,10 +398,9 @@ class UniversalImportTest {
                     )
                 }
                 assertTrue(outcome.fontCandidates.isEmpty())
-                assertTrue(outcome.onnxFiles.isEmpty())
                 assertTrue((outcome.errorMessage ?: "").contains("Blocked", ignoreCase = true))
 
-                // 5. Invalid/corrupt RAR returns graceful error without crashing
+                // 4. Invalid/corrupt RAR returns graceful error without crashing
                 val badRar = File(sandboxRoot, "broken.rar").apply {
                     writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, 0x00))
                 }
@@ -460,7 +421,6 @@ class UniversalImportTest {
                     )
                 }
                 assertTrue(rarOutcome.fontCandidates.isEmpty())
-                assertTrue(rarOutcome.onnxFiles.isEmpty())
                 assertFalse((rarOutcome.errorMessage ?: "").isBlank())
             } finally {
                 slipDir.deleteRecursively()
@@ -471,9 +431,8 @@ class UniversalImportTest {
     }
 
     @Test
-    fun fontAndBgRemoveImportButtonsRouteThroughUniversalImportContext() {
+    fun fontImportButtonRoutesThroughUniversalImportContext() {
         var fontImportClicks = 0
-        var bgImportClicks = 0
 
         composeRule.setContent {
             PixelForgeTheme {
@@ -504,13 +463,6 @@ class UniversalImportTest {
         assertEquals(true, vm.universalImportState.value.isVisible)
         assertEquals(UniversalImportContext.FONTS_ONLY, vm.universalImportState.value.context)
         assertEquals(UniversalImportTab.TEXT, vm.universalImportState.value.activeTab)
-
-        vm.closeUniversalImport()
-        vm.openUniversalImport(UniversalImportContext.MODELS_ONLY)
-        assertEquals(UniversalImportContext.MODELS_ONLY, vm.universalImportState.value.context)
-        assertEquals(UniversalImportTab.ONNX, vm.universalImportState.value.activeTab)
-        bgImportClicks++
-        assertEquals(1, bgImportClicks)
     }
 
     @Test
@@ -528,7 +480,6 @@ class UniversalImportTest {
             }
             kotlinx.coroutines.runBlocking {
                 vm.fontRepository.initialize()
-                vm.bgModelRepository.initialize()
             }
 
             vm.evaluateAllFilesAccessOnLaunch()
@@ -567,15 +518,12 @@ class UniversalImportTest {
             // 2. Multi-file selection + system file picker batch URI import + read-only verification
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
             val ttfBytesDistinct = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
-            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
 
             val srcTtf = File(sandboxRoot, "BatchSans.ttf").apply { writeBytes(ttfBytes) }
             val srcTtf2 = File(sandboxRoot, "BatchSerif.ttf").apply { writeBytes(ttfBytesDistinct) }
-            val srcOnnx = File(sandboxRoot, "batch_seg.onnx").apply { writeBytes(onnxBytes) }
             val srcPhoto = File(sandboxRoot, "ignored_photo.jpg").apply { writeBytes(ByteArray(32)) }
 
             val initialFonts = vm.fonts.value.size
-            val initialModels = vm.bgModels.value.size
 
             // Simulate user picking multiple URIs via Google's OpenMultipleDocuments system file picker
             vm.openUniversalImport(UniversalImportContext.ALL)
@@ -583,21 +531,17 @@ class UniversalImportTest {
             vm.importFromSystemFilePickerUris(
                 listOf(
                     Uri.fromFile(srcTtf),
-                    Uri.fromFile(srcOnnx),
                     Uri.fromFile(srcPhoto)
                 )
             )
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 1, vm.fonts.value.size)
-            assertEquals(initialModels + 1, vm.bgModels.value.size)
 
             // Verify source files remain completely untouched & unmodified (read-only guarantee)
             assertTrue(srcTtf.exists())
-            assertTrue(srcOnnx.exists())
             assertTrue(srcPhoto.exists())
             assertEquals(ttfBytes.size.toLong(), srcTtf.length())
-            assertEquals(onnxBytes.size.toLong(), srcOnnx.length())
 
             // Test in-app multi-select across browser items
             vm.openUniversalImport(UniversalImportContext.ALL)
@@ -623,7 +567,6 @@ class UniversalImportTest {
         try {
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
             val otfBytes = buildMinimalOtfBytes()
-            val onnxBytes = buildMinimalOnnxModelProto("input", 128L, 128L)
 
             val deepCustomDir = File(primaryVol, "CustomA/Nested/Deep").apply { mkdirs() }
             val mediaDir = File(primaryVol, "Android/media/SharedApp").apply { mkdirs() }
@@ -636,7 +579,7 @@ class UniversalImportTest {
                 writeZipEntries(mapOf("assets/font.ttf" to ttfBytes))
             }
             File(mediaDir, "MediaFont.ttf").apply { writeBytes(ttfBytes) }
-            File(secondaryModelsDir, "sd_remover.onnx").apply { writeBytes(onnxBytes) }
+            File(secondaryModelsDir, "sd_remover.onnx").apply { writeBytes(ByteArray(64)) }
             File(secondaryVol, "SecondarySerif.ttf").apply { writeBytes(ttfBytes) }
             File(secondaryVol, "IgnoredFont.otf").apply { writeBytes(otfBytes) }
             File(secondaryVol, "IgnoredArchive.tar").apply { writeTarEntries(mapOf("a.ttf" to ttfBytes)) }
@@ -677,7 +620,6 @@ class UniversalImportTest {
                 listOf("MediaFont.ttf", "SecondarySerif.ttf"),
                 snapshot.fonts.map { it.displayName }.sorted()
             )
-            assertEquals(listOf("sd_remover.onnx"), snapshot.onnxModels.map { it.displayName })
 
             // Verify File tab root shows both accessible volumes, skips missingVol, and ViewModel discovery
             // stays device-wide even after opening and navigating into a single subfolder
@@ -694,10 +636,9 @@ class UniversalImportTest {
             vm.navigateToUniversalDirectory(secondaryRootNode)
             awaitBrowserReady(vm)
 
-            // Navigating into secondaryVol in File tab must NOT restrict flat archive/font/onnx discovery
+            // Navigating into secondaryVol in File tab must NOT restrict flat archive/font discovery
             assertEquals(listOf("pack_one.zip"), vm.universalImportState.value.archiveItems.map { it.displayName })
             assertEquals(2, vm.universalImportState.value.fontItems.size)
-            assertEquals(listOf("sd_remover.onnx"), vm.universalImportState.value.onnxItems.map { it.displayName })
             assertTrue(deepZip.exists())
         } finally {
             primaryVol.deleteRecursively()
@@ -712,15 +653,15 @@ class UniversalImportTest {
             val downloads = File(sandboxRoot, "Downloads").apply { mkdirs() }
             val unchangedSub = File(sandboxRoot, "UnchangedFolder").apply { mkdirs() }
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
-            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
 
             File(downloads, "initial_pack.zip").writeZipEntries(mapOf("a.ttf" to ttfBytes))
             File(downloads, "initial_font.ttf").writeBytes(ttfBytes)
-            File(unchangedSub, "initial_model.onnx").writeBytes(onnxBytes)
+            File(unchangedSub, "unchanged.ttf").writeBytes(ttfBytes)
             // Excluded formats must never enter persistent history
             File(downloads, "excluded.otf").writeBytes(buildMinimalOtfBytes())
             File(downloads, "excluded.rar").writeBytes(ByteArray(16))
             File(downloads, "excluded.tar").writeTarEntries(mapOf("b.ttf" to ttfBytes))
+            File(downloads, "excluded.onnx").writeBytes(ByteArray(64))
 
             val browser1 = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
             val vm1 = StudioViewModel(context as Application).apply {
@@ -734,8 +675,7 @@ class UniversalImportTest {
 
             assertEquals(1, browser1.fullScanCount)
             assertEquals(listOf("initial_pack.zip"), vm1.universalImportState.value.archiveItems.map { it.displayName })
-            assertEquals(listOf("initial_font.ttf"), vm1.universalImportState.value.fontItems.map { it.displayName })
-            assertEquals(listOf("initial_model.onnx"), vm1.universalImportState.value.onnxItems.map { it.displayName })
+            assertEquals(setOf("initial_font.ttf", "unchanged.ttf"), vm1.universalImportState.value.fontItems.map { it.displayName }.toSet())
 
             // Sort order change and directory navigation must NOT trigger full or incremental scans
             vm1.setUniversalImportSortOrder(ArchiveSortOrder.OLD)
@@ -762,8 +702,7 @@ class UniversalImportTest {
             assertEquals(0, browser2.fullScanCount)
             assertEquals(0, browser2.incrementalScanCount)
             assertEquals(listOf("initial_pack.zip"), vm2.universalImportState.value.archiveItems.map { it.displayName })
-            assertEquals(listOf("initial_font.ttf"), vm2.universalImportState.value.fontItems.map { it.displayName })
-            assertEquals(listOf("initial_model.onnx"), vm2.universalImportState.value.onnxItems.map { it.displayName })
+            assertEquals(setOf("initial_font.ttf", "unchanged.ttf"), vm2.universalImportState.value.fontItems.map { it.displayName }.toSet())
 
             // 3. Add a brand new file into Downloads while UnchangedFolder stays untouched
             val newFont = File(downloads, "newly_added.ttf").apply { writeBytes(ttfBytes) }
@@ -774,7 +713,6 @@ class UniversalImportTest {
             // Even before/during completion, existing results must never be wiped
             assertTrue(vm2.universalImportState.value.archiveItems.any { it.displayName == "initial_pack.zip" })
             assertTrue(vm2.universalImportState.value.fontItems.any { it.displayName == "initial_font.ttf" })
-            assertTrue(vm2.universalImportState.value.onnxItems.any { it.displayName == "initial_model.onnx" })
             awaitBrowserReady(vm2)
 
             assertEquals(0, browser2.fullScanCount)
@@ -785,17 +723,15 @@ class UniversalImportTest {
                 vm2.universalImportState.value.archiveItems.map { it.displayName }.toSet()
             )
             assertEquals(
-                setOf("initial_font.ttf", "newly_added.ttf"),
+                setOf("initial_font.ttf", "unchanged.ttf", "newly_added.ttf"),
                 vm2.universalImportState.value.fontItems.map { it.displayName }.toSet()
             )
-            assertEquals(listOf("initial_model.onnx"), vm2.universalImportState.value.onnxItems.map { it.displayName })
 
             // 4. Refresh again with no changes -> no duplicates, existing results preserved
             vm2.refreshUniversalImportBrowser()
             awaitBrowserReady(vm2)
             assertEquals(2, vm2.universalImportState.value.archiveItems.size)
-            assertEquals(2, vm2.universalImportState.value.fontItems.size)
-            assertEquals(1, vm2.universalImportState.value.onnxItems.size)
+            assertEquals(3, vm2.universalImportState.value.fontItems.size)
 
             // 5. Duplicate prevention check at repository level (same canonical path / matching fingerprint)
             val dupOutcome = kotlinx.coroutines.runBlocking {
@@ -821,30 +757,19 @@ class UniversalImportTest {
     }
 
     @Test
-    fun directRunLoadsOnnxTtfAndZipFromOriginalStorageWithoutCopyingToDataFolder() {
+    fun directRunLoadsTtfAndZipFromOriginalStorageWithoutCopyingToDataFolder() {
         val sandboxRoot = createTempSandbox("direct_run_no_copy")
         try {
             val downloads = File(sandboxRoot, "Downloads").apply { mkdirs() }
             val importedFontsDir = File(context.filesDir, "imported_fonts")
-            val importedModelsDir = File(context.filesDir, "onnx_models")
             importedFontsDir.deleteRecursively()
-            importedModelsDir.deleteRecursively()
 
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
             val zipTtfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
-            val onnxBytes = buildMinimalOnnxModelProto("input", 320L, 320L)
-            val zipOnnxBytes = buildMinimalOnnxModelProto("pixel_values", 512L, 512L)
 
             val origTtf = File(downloads, "DirectFont.ttf").apply { writeBytes(ttfBytes) }
-            val origOnnx = File(downloads, "direct_rmbg.onnx").apply { writeBytes(onnxBytes) }
-            val origOnnxData = File(downloads, "direct_rmbg.onnx.data").apply { writeBytes(ByteArray(64) { 0x1B }) }
             val origZip = File(downloads, "DirectBundle.zip").apply {
-                writeZipEntries(
-                    mapOf(
-                        "fonts/ZipDirectFont.ttf" to zipTtfBytes,
-                        "models/zip_rmbg.onnx" to zipOnnxBytes
-                    )
-                )
+                writeZipEntries(mapOf("fonts/ZipDirectFont.ttf" to zipTtfBytes))
             }
 
             val vm = StudioViewModel(context as Application).apply {
@@ -853,10 +778,8 @@ class UniversalImportTest {
             }
             kotlinx.coroutines.runBlocking {
                 vm.fontRepository.initialize()
-                vm.bgModelRepository.initialize()
             }
             val initialFonts = vm.fonts.value.size
-            val initialModels = vm.bgModels.value.size
 
             // 1. Direct tap on .ttf -> loads directly from origTtf without copying to filesDir/imported_fonts
             vm.openUniversalImport(UniversalImportContext.ALL)
@@ -876,34 +799,13 @@ class UniversalImportTest {
             )
             assertFalse(File(importedFontsDir, "registry.json").exists())
 
-            // 2. Direct tap on .onnx -> loads directly from origOnnx without copying to filesDir/onnx_models
-            vm.openUniversalImport(UniversalImportContext.ALL)
-            awaitBrowserReady(vm)
-            val onnxItem = vm.universalImportState.value.onnxItems.first { it.displayName == origOnnx.name }
-            vm.importUniversalItem(onnxItem)
-            awaitBrowserReady(vm)
-
-            assertEquals(initialModels + 1, vm.bgModels.value.size)
-            val loadedDirectModel = vm.bgModels.value.first { it.fileName == origOnnx.name }
-            assertTrue(loadedDirectModel.isDirectReference)
-            assertEquals(origOnnx.absolutePath, loadedDirectModel.filePath)
-            assertEquals(loadedDirectModel.id, vm.selectedBgModelId.value)
-            assertFalse(
-                "Direct-run ONNX must NOT copy model into filesDir/onnx_models",
-                importedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-            )
-            assertFalse(File(importedModelsDir, "registry.json").exists())
-
             // Deleting a direct-run reference from in-app list must NEVER delete original device files
             kotlinx.coroutines.runBlocking {
                 vm.fontRepository.deleteImportedFont(loadedDirectFont.id)
-                vm.bgModelRepository.deleteImportedModel(loadedDirectModel.id)
             }
             assertTrue(origTtf.exists())
-            assertTrue(origOnnx.exists())
-            assertTrue(origOnnxData.exists())
 
-            // 3. Direct tap on .zip -> operates directly without copying .zip or adding into filesDir Data Folder
+            // 2. Direct tap on .zip -> operates directly without copying .zip or adding into filesDir Data Folder
             vm.openUniversalImport(UniversalImportContext.ALL)
             awaitBrowserReady(vm)
             val zipItem = vm.universalImportState.value.archiveItems.first { it.displayName == origZip.name }
@@ -911,34 +813,24 @@ class UniversalImportTest {
             awaitBrowserReady(vm)
 
             assertEquals(initialFonts + 1, vm.fonts.value.size)
-            assertEquals(initialModels + 1, vm.bgModels.value.size)
             assertFalse(
                 importedFontsDir.walkTopDown().any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
-            )
-            assertFalse(
-                importedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
             )
             assertFalse(
                 context.filesDir.walkTopDown().any { it.isFile && it.extension.equals("zip", ignoreCase = true) }
             )
 
-            // 4. Checkbox + Import Selected still copies/imports into filesDir as separate optional operation
+            // 3. Checkbox + Import Selected still copies/imports into filesDir as separate optional operation
             vm.openUniversalImport(UniversalImportContext.ALL)
             awaitBrowserReady(vm)
             val ttfCheckItem = vm.universalImportState.value.fontItems.first { it.displayName == origTtf.name }
-            val onnxCheckItem = vm.universalImportState.value.onnxItems.first { it.displayName == origOnnx.name }
             vm.toggleUniversalSelection(ttfCheckItem.id)
-            vm.toggleUniversalSelection(onnxCheckItem.id)
             vm.importSelectedUniversalItems()
             awaitBrowserReady(vm)
 
             val persistedFont = vm.fonts.value.first { it.fileName == origTtf.name }
             assertFalse(persistedFont.isDirectReference)
             assertTrue(File(persistedFont.storagePath).canonicalPath.startsWith(importedFontsDir.canonicalPath))
-
-            val persistedModel = vm.bgModels.value.first { it.fileName == origOnnx.name }
-            assertFalse(persistedModel.isDirectReference)
-            assertTrue(File(persistedModel.filePath).canonicalPath.startsWith(importedModelsDir.canonicalPath))
         } finally {
             sandboxRoot.deleteRecursively()
         }
@@ -950,10 +842,8 @@ class UniversalImportTest {
         try {
             val dl = File(sandboxRoot, "Downloads").apply { mkdirs() }
             val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
-            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
 
             val vanishedTtf = File(dl, "Vanished.ttf").apply { writeBytes(ttfBytes) }
-            val vanishedOnnx = File(dl, "vanished.onnx").apply { writeBytes(onnxBytes) }
             val vanishedZip = File(dl, "vanished.zip").apply {
                 writeZipEntries(mapOf("inside.ttf" to ttfBytes))
             }
@@ -968,7 +858,6 @@ class UniversalImportTest {
 
             // Simulate files deleted/moved after scan + permission denied on another file
             assertTrue(vanishedTtf.delete())
-            assertTrue(vanishedOnnx.delete())
             assertTrue(vanishedZip.delete())
             blockedTtf.setReadable(false, false)
 
@@ -978,12 +867,6 @@ class UniversalImportTest {
             assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
             assertTrue(vm.universalImportState.value.isErrorStatus)
             assertTrue(vm.universalImportState.value.isVisible)
-
-            val onnxItem = vm.universalImportState.value.onnxItems.first { it.displayName == "vanished.onnx" }
-            vm.importUniversalItem(onnxItem)
-            awaitBrowserReady(vm)
-            assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
-            assertTrue(vm.universalImportState.value.isErrorStatus)
 
             val zipItem = vm.universalImportState.value.archiveItems.first { it.displayName == "vanished.zip" }
             vm.importUniversalItem(zipItem)
@@ -1180,64 +1063,5 @@ class UniversalImportTest {
         buf.putInt(maxpOff, 0x00005000)
         buf.putShort(maxpOff + 4, 24)
         return buf.array()
-    }
-
-    private fun buildMinimalOnnxModelProto(inputName: String, width: Long, height: Long): ByteArray {
-        fun writeVarint(out: ByteArrayOutputStream, value: Long) {
-            var v = value
-            while (true) {
-                if ((v and 0x7FL.inv()) == 0L) {
-                    out.write(v.toInt())
-                    return
-                }
-                out.write(((v.toInt() and 0x7F) or 0x80))
-                v = v ushr 7
-            }
-        }
-
-        fun writeBytesField(out: ByteArrayOutputStream, fieldNum: Int, bytes: ByteArray) {
-            writeVarint(out, ((fieldNum shl 3) or 2).toLong())
-            writeVarint(out, bytes.size.toLong())
-            out.write(bytes)
-        }
-
-        fun buildDim(v: Long): ByteArray {
-            val b = ByteArrayOutputStream()
-            writeVarint(b, ((1 shl 3) or 0).toLong())
-            writeVarint(b, v)
-            return b.toByteArray()
-        }
-
-        val shape = ByteArrayOutputStream().apply {
-            for (d in longArrayOf(1L, 3L, height, width)) {
-                writeBytesField(this, 1, buildDim(d))
-            }
-        }.toByteArray()
-
-        val tensorType = ByteArrayOutputStream().apply {
-            writeVarint(this, ((1 shl 3) or 0).toLong())
-            writeVarint(this, 1L)
-            writeBytesField(this, 2, shape)
-        }.toByteArray()
-
-        val typeProto = ByteArrayOutputStream().apply {
-            writeBytesField(this, 1, tensorType)
-        }.toByteArray()
-
-        val valueInfo = ByteArrayOutputStream().apply {
-            writeBytesField(this, 1, inputName.toByteArray(Charsets.UTF_8))
-            writeBytesField(this, 2, typeProto)
-        }.toByteArray()
-
-        val graphProto = ByteArrayOutputStream().apply {
-            writeBytesField(this, 5, ByteArray(128) { 0x07 })
-            writeBytesField(this, 11, valueInfo)
-        }.toByteArray()
-
-        return ByteArrayOutputStream().apply {
-            writeVarint(this, ((1 shl 3) or 0).toLong())
-            writeVarint(this, 8L)
-            writeBytesField(this, 7, graphProto)
-        }.toByteArray()
     }
 }

@@ -197,9 +197,15 @@ class EraserAndRegressionFixesTest {
             drawerBounds.bottom.value <= bottomDockBounds.top.value + 1f
         )
         assertTrue(
-            "Layers drawer width ($drawerWidth) must be less than half screen width ($rootWidth)",
-            drawerWidth.value < rootWidth.value * 0.5f
+            "Layers drawer ($drawerBounds) must widen left enough for 5 buttons while leaving scrim/canvas strip on the left ($rootBounds)",
+            drawerBounds.left.value > rootBounds.left.value + 32f && drawerWidth.value >= 250f
         )
+
+        // All 5 inline row buttons (Duplicate, Flip H, Hide, Lock, Delete) are displayed side-by-side
+        composeRule.onNodeWithTag("drawer_duplicate_$firstId").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_flip_h_$firstId").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_hide_$firstId").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_lock_$firstId").assertIsDisplayed()
 
         // Inline delete button directly visible on row deletes without popup
         composeRule.onNodeWithTag("drawer_delete_$firstId").assertIsDisplayed().performClick()
@@ -556,120 +562,6 @@ class EraserAndRegressionFixesTest {
         assertEquals(rootBounds.bottom.value, previewBounds.bottom.value, 1f)
         composeRule.onNodeWithTag("eraser_size_slider").performTouchInput { up() }
         composeRule.waitForIdle()
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun bgRemovePanelEraserRefinesOriginalBackgroundAndFlattensCutoutOnCommit() {
-        val origFile = java.io.File(context.cacheDir, "bg_orig_${System.nanoTime()}.png")
-        val cutoutFile = java.io.File(context.cacheDir, "bg_cutout_${System.nanoTime()}.png")
-        val w = 64
-        val h = 64
-        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { orig ->
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    orig.setPixel(x, y, if (x < w / 2) Color.RED else Color.BLUE)
-                }
-            }
-            java.io.FileOutputStream(origFile).use { orig.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            orig.recycle()
-        }
-        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { cutout ->
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    cutout.setPixel(x, y, if (x < w / 2) Color.TRANSPARENT else Color.BLUE)
-                }
-            }
-            java.io.FileOutputStream(cutoutFile).use { cutout.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            cutout.recycle()
-        }
-
-        val vm = StudioViewModel(context as android.app.Application)
-        vm.createNewProject()
-        val imgLayer = ImageLayer(
-            name = "CutoutSubject",
-            uriString = cutoutFile.absolutePath,
-            originalBeforeBgRemoveUri = origFile.absolutePath,
-            originalWidth = w,
-            originalHeight = h
-        )
-        val docField = StudioViewModel::class.java.getDeclaredField("_document").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val docFlow = docField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.model.ProjectDocument>
-        docFlow.value = docFlow.value.copy(layers = listOf(imgLayer), selectedLayerId = imgLayer.id)
-
-        composeRule.setContent {
-            PixelForgeTheme {
-                EditorScreen(
-                    viewModel = vm,
-                    onNavigateBack = {},
-                    onPickPhotosDirect = {},
-                    onOpenFontLibrary = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("top_tool_remove").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("bg_remove_eraser_button").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-
-        assertTrue("Expected BG Remove refinement mode", vm.eraserState.value.isBgRemoveRefinement)
-        val targetBmp = vm.eraserTargetBitmap.value!!
-        val maskBmp = vm.eraserMaskBitmap.value!!
-        val innerW = targetBmp.width / EraserEngine.MASK_PAD_RATIO
-        val innerH = targetBmp.height / EraserEngine.MASK_PAD_RATIO
-        val innerLeft = (targetBmp.width - innerW) * 0.5f
-        val innerTop = (targetBmp.height - innerH) * 0.5f
-        val leftMaskX = (innerLeft + (16f / w) * innerW).toInt()
-        val rightMaskX = (innerLeft + (48f / w) * innerW).toInt()
-        val midMaskY = (innerTop + (32f / h) * innerH).toInt()
-
-        // Original red background is available inside BG Remove Eraser while masked out at alpha 0
-        val leftOrigPixel = targetBmp.getPixel(leftMaskX, midMaskY)
-        assertTrue("Target in BG Remove Eraser must include original background", Color.red(leftOrigPixel) > 200)
-        assertEquals(0, Color.alpha(maskBmp.getPixel(leftMaskX, midMaskY)))
-        assertEquals(255, Color.alpha(maskBmp.getPixel(rightMaskX, midMaskY)))
-
-        // Restore a stroke in the left half around pixel (16, 32)
-        composeRule.runOnUiThread {
-            vm.setEraserMode(EraserMode.RESTORE)
-            vm.onEraserStrokeStart(leftMaskX.toFloat(), midMaskY.toFloat(), 14f)
-            vm.onEraserStrokeEnd()
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("eraser_done_button").performClick()
-        composeRule.waitForIdle()
-
-        // Returns cleanly to REMOVE panel and flattens cutout into a new PNG with eraseMaskUri == null
-        assertEquals(ToolDrawerTab.REMOVE, vm.activeToolDrawer.value)
-        val committed = StudioViewModel.findLayerRecursive(vm.document.value.layers, imgLayer.id) as ImageLayer
-        assertNull("Committed BG Remove cutout must flatten instead of keeping eraseMaskUri", committed.eraseMaskUri)
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            java.io.File(committed.uriString).let { it.exists() && it.length() > 0L }
-        }
-        val flattenedBmp = android.graphics.BitmapFactory.decodeFile(committed.uriString)!!
-        assertTrue("Restored spot (16,32) must have opaque red background back", Color.alpha(flattenedBmp.getPixel(16, 32)) > 200)
-        assertEquals("Untouched corner (1,1) must stay erased", 0, Color.alpha(flattenedBmp.getPixel(1, 1)))
-        flattenedBmp.recycle()
-
-        // Opening regular top-bar Eraser afterwards cannot restore the removed background corner
-        composeRule.onNodeWithTag("top_tool_eraser").performClick()
-        composeRule.waitForIdle()
-        assertFalse(vm.eraserState.value.isBgRemoveRefinement)
-        val regTarget = vm.eraserTargetBitmap.value!!
-        val regMask = vm.eraserMaskBitmap.value!!
-        val regInnerW = regTarget.width / EraserEngine.MASK_PAD_RATIO
-        val regInnerH = regTarget.height / EraserEngine.MASK_PAD_RATIO
-        val regCornerX = ((regTarget.width - regInnerW) * 0.5f + (1f / w) * regInnerW).toInt()
-        val regCornerY = ((regTarget.height - regInnerH) * 0.5f + (1f / h) * regInnerH).toInt()
-        assertTrue(EraserEngine.isMaskAllOpaque(regMask))
-        assertEquals(0, Color.alpha(regTarget.getPixel(regCornerX, regCornerY)))
-
-        origFile.delete()
-        cutoutFile.delete()
     }
 
     @Test

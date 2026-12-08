@@ -13,7 +13,6 @@ import java.util.Locale
 data class UniversalStorageSnapshot(
     val archives: List<ImportableFileItem> = emptyList(),
     val fonts: List<ImportableFileItem> = emptyList(),
-    val onnxModels: List<ImportableFileItem> = emptyList(),
     val isAllFilesAccessGranted: Boolean = false,
     val grantedSafFolderCount: Int = 0
 )
@@ -35,7 +34,7 @@ data class IncrementalScanResult(
  * Handles inaccessible directories, permission errors, symbolic links, and unavailable volumes
  * safely without terminating discovery, and deduplicates by canonical path and media fingerprint.
  *
- * Strictly scans only `.zip`, `.ttf`, and `.onnx` files and is strictly read-only on source storage.
+ * Strictly scans only `.zip` and `.ttf` files and is strictly read-only on source storage.
  */
 class UniversalStorageBrowser(
     private val context: Context,
@@ -63,8 +62,7 @@ class UniversalStorageBrowser(
         private const val MAX_SCAN_DEPTH = 32
         private val ARCHIVE_EXTS = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS
         private val FONT_EXTS = ImportableFileKind.STRICT_FONT_EXTENSIONS
-        private val MODEL_EXTS = ImportableFileKind.MODEL_EXTENSIONS
-        private val ALL_SUPPORTED_EXTS = ARCHIVE_EXTS + FONT_EXTS + MODEL_EXTS
+        private val ALL_SUPPORTED_EXTS = ARCHIVE_EXTS + FONT_EXTS
         private val SKIP_SYSTEM_DIRS = setOf(".thumbnails", ".trash", ".trashed", "lost.dir")
         private val PROTECTED_ANDROID_SUBDIRS = setOf("data", "obb")
     }
@@ -80,20 +78,10 @@ class UniversalStorageBrowser(
             ImportableFileKind.fromFileName(item.displayName) != null
         }
         val archives = filtered.filter { it.kind == ImportableFileKind.ARCHIVE_ZIP }.sortedWith(comparator)
-        val fonts = if (importContext == UniversalImportContext.MODELS_ONLY) {
-            emptyList()
-        } else {
-            filtered.filter { it.kind == ImportableFileKind.FONT_TTF }.sortedWith(comparator)
-        }
-        val onnxModels = if (importContext == UniversalImportContext.FONTS_ONLY) {
-            emptyList()
-        } else {
-            filtered.filter { it.kind == ImportableFileKind.MODEL_ONNX }.sortedWith(comparator)
-        }
+        val fonts = filtered.filter { it.kind == ImportableFileKind.FONT_TTF }.sortedWith(comparator)
         return UniversalStorageSnapshot(
             archives = archives,
             fonts = fonts,
-            onnxModels = onnxModels,
             isAllFilesAccessGranted = isAllFilesAccessGranted,
             grantedSafFolderCount = 0
         )
@@ -327,18 +315,7 @@ class UniversalStorageBrowser(
     ): UniversalStorageSnapshot {
         fullScanCount++
         val allFilesGranted = customRootsProvider != null || allFilesAccessChecker()
-        val allowedArchives = ARCHIVE_EXTS
-        val allowedFonts = if (importContext == UniversalImportContext.MODELS_ONLY) {
-            emptySet()
-        } else {
-            FONT_EXTS
-        }
-        val allowedModels = if (importContext == UniversalImportContext.FONTS_ONLY) {
-            emptySet()
-        } else {
-            MODEL_EXTS
-        }
-        val combinedAllowed = allowedArchives + allowedFonts + allowedModels
+        val combinedAllowed = ARCHIVE_EXTS + FONT_EXTS
 
         val collectedById = LinkedHashMap<String, ImportableFileItem>()
         val visitedCanonicalDirs = HashSet<String>()
@@ -372,12 +349,10 @@ class UniversalStorageBrowser(
 
         val archives = allItems.filter { it.kind.isArchive }.sortedWith(comparator)
         val fonts = allItems.filter { it.kind.isFont }.sortedWith(comparator)
-        val onnxModels = allItems.filter { it.kind.isModel }.sortedWith(comparator)
 
         return UniversalStorageSnapshot(
             archives = archives,
             fonts = fonts,
-            onnxModels = onnxModels,
             isAllFilesAccessGranted = allFilesGranted,
             grantedSafFolderCount = 0
         )

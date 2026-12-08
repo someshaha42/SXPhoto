@@ -171,25 +171,9 @@ class TwoStageGestureInteractionTest {
         assertEquals(textId, vm.document.value.selectedLayerId)
         assertTrue("Double tap on TextLayer should still enter inline text editing", vm.isInlineTextEditing.value)
 
-        // Close inline editor, keep selected -> Stage 2 Position Rotate handle + Stretch handle
+        // Close inline editor, keep selected -> Stage 2 Stretch handle preserves selection
         composeRule.runOnUiThread {
-            vm.closeInlineTextEditor(commit = false)
-            vm.openToolDrawer(ToolDrawerTab.POSITION)
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("position_corner_rotate", useUnmergedTree = true).performTouchInput {
-            down(center)
-            moveBy(Offset(0f, 55f))
-            moveBy(Offset(-20f, 45f))
-            up()
-        }
-        composeRule.waitForIdle()
-        val afterRotate = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
-        assertNotEquals("Position rotate handle must rotate selected layer in Stage 2", 0f, afterRotate.rotationDeg)
-        assertEquals("Rotating selected layer via handle must preserve selection", textId, vm.document.value.selectedLayerId)
-
-        composeRule.runOnUiThread {
+            vm.cancelInlineTextEditing()
             vm.openToolDrawer(ToolDrawerTab.STRETCH)
         }
         composeRule.waitForIdle()

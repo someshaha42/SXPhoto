@@ -164,7 +164,7 @@ data class ScanHistoryMergeResult(
  * Persistent Room-backed repository for Universal Import scan history and directory watermarks.
  *
  * Guarantees:
- * - Strictly persists only `.zip`, `.ttf`, and `.onnx` files.
+ * - Strictly persists only `.zip` and `.ttf` files.
  * - Merge-only semantics: never clears, wipes, or replaces existing scan history during refresh.
  * - Deduplicates via stable identifiers (`id`, canonical file path, content URI, and metadata fingerprint).
  */
@@ -217,8 +217,7 @@ class UniversalScanHistoryRepository(
         for (item in discovered) {
             val kind = ImportableFileKind.fromFileName(item.displayName) ?: continue
             if (kind != ImportableFileKind.ARCHIVE_ZIP &&
-                kind != ImportableFileKind.FONT_TTF &&
-                kind != ImportableFileKind.MODEL_ONNX
+                kind != ImportableFileKind.FONT_TTF
             ) {
                 continue
             }
@@ -348,8 +347,7 @@ class UniversalScanHistoryRepository(
     private fun DiscoveredFileEntity.toImportableItemOrNull(): ImportableFileItem? {
         val kind = ImportableFileKind.fromFileName(displayName) ?: return null
         if (kind != ImportableFileKind.ARCHIVE_ZIP &&
-            kind != ImportableFileKind.FONT_TTF &&
-            kind != ImportableFileKind.MODEL_ONNX
+            kind != ImportableFileKind.FONT_TTF
         ) {
             return null
         }

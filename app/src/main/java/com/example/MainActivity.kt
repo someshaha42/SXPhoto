@@ -116,7 +116,7 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         if (uri != null) viewModel.applyBackgroundImageFromUri(uri)
     }
 
-    // Google's native system file picker (DocumentsUI) with multi-select for .zip/.rar/.tar/.ttf/.otf/.onnx
+    // Google's native system file picker (DocumentsUI) with multi-select for .zip/.ttf
     val systemMultiFilePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = OpenMultipleDocuments()
     ) { uris ->
@@ -228,9 +228,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     },
                     onImportArchiveClick = {
                         viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
-                    },
-                    onImportBgModelsClick = {
-                        viewModel.openUniversalImport(UniversalImportContext.MODELS_ONLY)
                     }
                 )
             }

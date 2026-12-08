@@ -23,19 +23,6 @@ import com.example.draw.VectorStrokePoint
 import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
 import com.example.eraser.EraserToolState
-import com.example.bgremove.BackgroundRemover
-import com.example.bgremove.BgInferenceTimeEstimator
-import com.example.bgremove.BgModelRepository
-import com.example.bgremove.BgRemovalProgressState
-import com.example.bgremove.DynamicOnnxEngine
-import com.example.bgremove.MatteCompositor
-import com.example.bgremove.OnnxBackgroundRemover
-import com.example.bgremove.OnnxCompatibilityEngine
-import com.example.bgremove.OnnxCompatibilityReport
-import com.example.bgremove.OnnxModelMetadata
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.example.data.LayerEffectsHelper
@@ -155,27 +142,15 @@ enum class ToolDrawerTab(val label: String) {
     FONT("Font"),
     PHOTO("Photo"),
     TEXT("Text"),
-    POSITION("Position"),
     SPACING("Spacing"),
     LINE_SPACING("Line Spacing"),
-    ADJUST("Adjust"),
     ROTATE("Rotate"),
     THREE_D("3D"),
     FILTER("Filter"),
     TEXTURE("Texture"),
     STRETCH("Stretch"),
-    REMOVE("Remove"),
     DRAW("Draw"),
     ERASER("Eraser")
-}
-
-enum class CanvasAlignAction {
-    LEFT,
-    CENTER_X,
-    RIGHT,
-    TOP,
-    CENTER_Y,
-    BOTTOM
 }
 
 enum class EyedropperTarget {
@@ -188,8 +163,7 @@ enum class EyedropperTarget {
     OUTLINE_3D_COLOR,
     OUTLINE_3D_GRADIENT_END,
     OUTLINE_3D_RIM,
-    OUTLINE_SHADOW_COLOR,
-    ADJUST_HSL_COLOR
+    OUTLINE_SHADOW_COLOR
 }
 
 /**
@@ -240,8 +214,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val mediaManager = MediaStorageManager(context)
     val fontRenderEngine = FontRenderEngine(context)
     val fontRepository = FontRepository(context, fontRenderEngine)
-    val bgModelRepository = BgModelRepository(context)
-    val bgInferenceTimeEstimator = BgInferenceTimeEstimator(context)
     val universalArchiveProcessor = UniversalArchiveProcessor(context)
     internal var allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() }
     internal var scanHistoryRepository = UniversalScanHistoryRepository(context)
@@ -254,8 +226,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val storagePrefs by lazy {
         context.getSharedPreferences("pixelforge_storage_prefs", Context.MODE_PRIVATE)
     }
-
-    internal var backgroundRemover: BackgroundRemover = OnnxBackgroundRemover(context)
 
     private val _themeModeOverride = MutableStateFlow<com.example.data.AppThemeMode?>(null)
     private val _previewWindowOverride = MutableStateFlow<Boolean?>(null)
@@ -366,13 +336,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _eyedropperTarget = MutableStateFlow(EyedropperTarget.NONE)
     val eyedropperTarget: StateFlow<EyedropperTarget> = _eyedropperTarget.asStateFlow()
 
-    private val _adjustHslPickedColorArgb = MutableStateFlow<Int?>(null)
-    val adjustHslPickedColorArgb: StateFlow<Int?> = _adjustHslPickedColorArgb.asStateFlow()
-
-    fun setAdjustHslPickedColor(argbInt: Int?) {
-        _adjustHslPickedColorArgb.value = argbInt?.let { it or Color.BLACK }
-    }
-
     val isEyedropperActive: StateFlow<Boolean> = _eyedropperTarget
         .map { it != EyedropperTarget.NONE }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -428,40 +391,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _savedMediaItems = MutableStateFlow<List<SavedMediaItem>>(emptyList())
     val savedMediaItems: StateFlow<List<SavedMediaItem>> = _savedMediaItems.asStateFlow()
-
-    private val _isRemovingBackground = MutableStateFlow(false)
-    val isRemovingBackground: StateFlow<Boolean> = _isRemovingBackground.asStateFlow()
-
-    val bgModels: StateFlow<List<OnnxModelMetadata>> = bgModelRepository.models
-
-    private val _selectedBgModelId = MutableStateFlow<String?>(null)
-    val selectedBgModelId: StateFlow<String?> = _selectedBgModelId.asStateFlow()
-
-    private val _runningBgModelId = MutableStateFlow<String?>(null)
-    val runningBgModelId: StateFlow<String?> = _runningBgModelId.asStateFlow()
-
-    private val _appliedBgModelId = MutableStateFlow<String?>(null)
-    val appliedBgModelId: StateFlow<String?> = _appliedBgModelId.asStateFlow()
-
-    private val _bgRemovalStatusText = MutableStateFlow<String?>(null)
-    val bgRemovalStatusText: StateFlow<String?> = _bgRemovalStatusText.asStateFlow()
-
-    private val _isImportingBgModels = MutableStateFlow(false)
-    val isImportingBgModels: StateFlow<Boolean> = _isImportingBgModels.asStateFlow()
-
-    private val _lastBgQualityScore = MutableStateFlow<Float?>(null)
-    val lastBgQualityScore: StateFlow<Float?> = _lastBgQualityScore.asStateFlow()
-
-    private val _bgRemovalProgress = MutableStateFlow<BgRemovalProgressState?>(null)
-    val bgRemovalProgress: StateFlow<BgRemovalProgressState?> = _bgRemovalProgress.asStateFlow()
-
-    private val _compatibilityReports = MutableStateFlow<Map<String, OnnxCompatibilityReport>>(emptyMap())
-    val compatibilityReports: StateFlow<Map<String, OnnxCompatibilityReport>> = _compatibilityReports.asStateFlow()
-
-    private val _checkingCompatibilityModelId = MutableStateFlow<String?>(null)
-    val checkingCompatibilityModelId: StateFlow<String?> = _checkingCompatibilityModelId.asStateFlow()
-
-    private var bgRemovalJob: Job? = null
 
     private val _universalImportState = MutableStateFlow(UniversalImportUiState())
     val universalImportState: StateFlow<UniversalImportUiState> = _universalImportState.asStateFlow()
@@ -536,12 +465,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         evaluateAllFilesAccessOnLaunch()
         viewModelScope.launch {
             fontRepository.initialize()
-            bgModelRepository.initialize()
             val savedSettings = settingsRepository.settingsFlow.first()
-            val savedModelId = savedSettings.selectedBgRemovalModelId
-            val available = bgModelRepository.models.value
-            _selectedBgModelId.value = available.firstOrNull { it.id == savedModelId }?.id
-                ?: available.firstOrNull()?.id
             _draftTextStyle.value = _draftTextStyle.value.copy(fontId = fontRepository.selectedFontId.value)
             val resolvedAppEmojiId = savedSettings.appEmojiFontId
                 ?.takeIf { fid -> fontRepository.fonts.value.any { it.id == fid } }
@@ -556,23 +480,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             refreshSavedMedia()
             pruneDirectRunCacheDirs()
             loadSavedScanHistoryFromDisk()
-        }
-        viewModelScope.launch {
-            (backgroundRemover as? OnnxBackgroundRemover)?.compatibilityReports?.collect { reports ->
-                _compatibilityReports.value = reports
-            }
-        }
-        viewModelScope.launch {
-            bgModelRepository.models.collect { models ->
-                val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@collect
-                if (models.isEmpty()) return@collect
-                val (w, h) = selectedImageLayerDims()
-                withContext(Dispatchers.Default) {
-                    for (m in models) {
-                        runCatching { onnxRemover.evaluateStaticCompatibility(m, w, h) }
-                    }
-                }
-            }
         }
     }
 
@@ -603,8 +510,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             _universalImportState.value = current.copy(
                 archiveItems = snap.archives,
-                fontItems = snap.fonts,
-                onnxItems = snap.onnxModels
+                fontItems = snap.fonts
             )
         }
     }
@@ -913,9 +819,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     updateSelectedLayerEffectStyle({ eff -> eff.copy(accent = updateAccentColor(eff.accent)) })
                 }
             }
-            EyedropperTarget.ADJUST_HSL_COLOR -> {
-                _adjustHslPickedColorArgb.value = opaqueLong.toInt()
-            }
             EyedropperTarget.NONE -> Unit
         }
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -1027,7 +930,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         flushAutoSave()
-        (backgroundRemover as? OnnxBackgroundRemover)?.close()
         super.onCleared()
     }
 
@@ -1298,8 +1200,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _activeToolDrawer.value == ToolDrawerTab.CROP ||
                 _activeToolDrawer.value == ToolDrawerTab.FILTER ||
                 _activeToolDrawer.value == ToolDrawerTab.TEXTURE ||
-                _activeToolDrawer.value == ToolDrawerTab.FORMAT ||
-                _activeToolDrawer.value == ToolDrawerTab.POSITION
+                _activeToolDrawer.value == ToolDrawerTab.FORMAT
             ) {
                 if (_activeToolDrawer.value == ToolDrawerTab.CROP) {
                     clearCropSession()
@@ -1329,8 +1230,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ToolDrawerTab.FORMAT,
             ToolDrawerTab.SPACING,
             ToolDrawerTab.LINE_SPACING -> !isTextToolCompatible(layer)
-            ToolDrawerTab.ADJUST,
-            ToolDrawerTab.REMOVE -> !isPhotoToolCompatible(layer)
             ToolDrawerTab.CROP,
             ToolDrawerTab.ERASER,
             ToolDrawerTab.DRAW -> true
@@ -1828,7 +1727,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun ensureImageLayerSelectedForAdjust(): ImageLayer? {
+    private fun ensurePhotoLayerSelected(): ImageLayer? {
         val doc = _document.value
         val selected = findLayerRecursive(doc.layers, doc.selectedLayerId)
         if (selected is ImageLayer) return selected
@@ -1843,47 +1742,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         return lastPhoto
-    }
-
-    fun updateSelectedImageAdjustments(transform: (ImageAdjustments) -> ImageAdjustments) {
-        val doc = _document.value
-        val selected = findLayerRecursive(doc.layers, doc.selectedLayerId)
-        val targetId = if (isPhotoGroupLayer(selected) && selected != null) {
-            selected.id
-        } else {
-            ensureImageLayerSelectedForAdjust()?.id ?: return
-        }
-        beginTransformTransaction()
-        _document.value = _document.value.copy(
-            layers = mapLayerRecursive(_document.value.layers, targetId) { target ->
-                mapLeafLayersWithinTarget(target) { layer ->
-                    if (layer is ImageLayer && !layer.locked) {
-                        layer.copy(adjustments = transform(layer.adjustments))
-                    } else layer
-                }
-            }
-        )
-    }
-
-    fun resetSelectedImageAdjustments() {
-        val doc = _document.value
-        val selected = findLayerRecursive(doc.layers, doc.selectedLayerId)
-        val targetId = if (isPhotoGroupLayer(selected) && selected != null) {
-            selected.id
-        } else {
-            ensureImageLayerSelectedForAdjust()?.id ?: return
-        }
-        commitChange { current ->
-            current.copy(
-                layers = mapLayerRecursive(current.layers, targetId) { target ->
-                    mapLeafLayersWithinTarget(target) { layer ->
-                        if (layer is ImageLayer && !layer.locked) {
-                            layer.copy(adjustments = ImageAdjustments())
-                        } else layer
-                    }
-                }
-            )
-        }
     }
 
     fun updateSelectedLayerCropTransient(transform: (ImageCropRect) -> ImageCropRect) {
@@ -1957,7 +1815,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             updateSelectedLayerCropTransient(transform)
             return
         }
-        val target = ensureImageLayerSelectedForAdjust() ?: return
+        val target = ensurePhotoLayerSelected() ?: return
         beginTransformTransaction()
         _document.value = _document.value.copy(
             layers = mapLayerRecursive(_document.value.layers, target.id) { layer ->
@@ -1972,7 +1830,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             updateSelectedLayerCrop(transform)
             return
         }
-        val target = ensureImageLayerSelectedForAdjust() ?: return
+        val target = ensurePhotoLayerSelected() ?: return
         commitChange { doc ->
             doc.copy(
                 layers = mapLayerRecursive(doc.layers, target.id) { layer ->
@@ -1987,7 +1845,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSelectedImageOpacity(opacity: Float) {
-        val target = ensureImageLayerSelectedForAdjust() ?: return
+        val target = ensurePhotoLayerSelected() ?: return
         val clamped = opacity.coerceIn(0f, 1f)
         beginTransformTransaction()
         _document.value = _document.value.copy(
@@ -3171,250 +3029,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun alignSelectedLayerToCanvas(
-        action: CanvasAlignAction,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        density: Float
-    ) {
-        val selId = _document.value.selectedLayerId ?: return
-        val target = findLayerRecursive(_document.value.layers, selId) ?: return
-        if (target.locked) return
-
-        val safeW = canvasWpx.coerceAtLeast(1f)
-        val safeH = canvasHpx.coerceAtLeast(1f)
-        val bounds = computeLayerRotatedLocalBounds(target, safeW, safeH, density)
-        val minRx = bounds.left
-        val maxRx = bounds.right
-        val minRy = bounds.top
-        val maxRy = bounds.bottom
-
-        commitChange { doc ->
-            doc.copy(
-                layers = mapLayerRecursive(doc.layers, selId) { layer ->
-                    if (layer.locked) {
-                        layer
-                    } else {
-                        when (action) {
-                            CanvasAlignAction.LEFT -> layer.withBaseTransform(
-                                offsetXNorm = (-safeW * 0.5f - minRx) / safeW
-                            )
-                            CanvasAlignAction.RIGHT -> layer.withBaseTransform(
-                                offsetXNorm = (safeW * 0.5f - maxRx) / safeW
-                            )
-                            CanvasAlignAction.TOP -> layer.withBaseTransform(
-                                offsetYNorm = (-safeH * 0.5f - minRy) / safeH
-                            )
-                            CanvasAlignAction.BOTTOM -> layer.withBaseTransform(
-                                offsetYNorm = (safeH * 0.5f - maxRy) / safeH
-                            )
-                            CanvasAlignAction.CENTER_X -> layer.withBaseTransform(
-                                offsetXNorm = (-(minRx + maxRx) * 0.5f) / safeW
-                            )
-                            CanvasAlignAction.CENTER_Y -> layer.withBaseTransform(
-                                offsetYNorm = (-(minRy + maxRy) * 0.5f) / safeH
-                            )
-                        }
-                    }
-                }
-            )
-        }
-    }
-
-    fun fitSelectedLayerToCanvas(
-        fill: Boolean,
-        canvasWpx: Float,
-        canvasHpx: Float,
-        density: Float
-    ) {
-        val selId = _document.value.selectedLayerId ?: return
-        val target = findLayerRecursive(_document.value.layers, selId) ?: return
-        if (target.locked) return
-
-        val modeKey = if (fill) "FILL" else "FIT"
-        val existingSnap = target.fitSnapshot
-        if (existingSnap != null && existingSnap.mode == modeKey) {
-            commitChange { doc ->
-                doc.copy(
-                    layers = mapLayerRecursive(doc.layers, selId) { layer ->
-                        if (layer.locked) layer
-                        else layer.withBaseTransform(
-                            scale = existingSnap.prevScale,
-                            offsetXNorm = existingSnap.prevOffsetXNorm,
-                            offsetYNorm = existingSnap.prevOffsetYNorm
-                        ).withEffectToggles(fitSnapshot = null)
-                    }
-                )
-            }
-            return
-        }
-
-        val safeW = canvasWpx.coerceAtLeast(1f)
-        val safeH = canvasHpx.coerceAtLeast(1f)
-        val baseUnitPx = minOf(safeW, safeH)
-        var contentNorm = RectF(0f, 0f, 1f, 1f)
-        val (boxWpx, boxHpx) = when (target) {
-            is ImageLayer -> {
-                val bmp = _imageBitmaps.value[target.uriString]
-                val cropNorm = target.crop.normalized()
-                if (bmp != null) {
-                    contentNorm = LayerEffectsHelper.computeTightOpaqueBoundsNorm(bmp, cropNorm, target.cropShape)
-                }
-                val rawW = bmp?.width ?: target.originalWidth.coerceAtLeast(1)
-                val rawH = bmp?.height ?: target.originalHeight.coerceAtLeast(1)
-                val srcW = ((cropNorm.right - cropNorm.left) * rawW).roundToInt().coerceAtLeast(1)
-                val srcH = ((cropNorm.bottom - cropNorm.top) * rawH).roundToInt().coerceAtLeast(1)
-                val imgRatio = srcW.toFloat() / srcH.toFloat()
-                val bw = if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio
-                val bh = if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f
-                bw.coerceAtLeast(24f) to bh.coerceAtLeast(24f)
-            }
-            is TextLayer -> {
-                val doc = _document.value
-                val effPx = target.fontSizeSp * density.coerceAtLeast(1f)
-                val maxBoxW = (safeW * 0.92f).coerceAtLeast(64f)
-                val exactWrapPx = target.wrapWidthNorm?.let { (it * safeW).coerceIn(24f, maxBoxW) }
-                val measured = fontRenderEngine.measureTextLayerBounds(
-                    layer = target,
-                    effectiveFontSizePx = effPx,
-                    maxWidthPx = maxBoxW,
-                    emojiSourceMode = doc.emojiSourceMode,
-                    appEmojiFontId = doc.appEmojiFontId,
-                    exactWrapWidthPx = exactWrapPx
-                )
-                val bw = measured.widthPx.coerceAtLeast(4f)
-                val bh = measured.heightPx.coerceAtLeast(4f)
-                val tight = fontRenderEngine.measureTightTextBounds(
-                    layer = target,
-                    effectiveFontSizePx = effPx,
-                    maxWidthPx = maxBoxW,
-                    emojiSourceMode = doc.emojiSourceMode,
-                    appEmojiFontId = doc.appEmojiFontId,
-                    exactWrapWidthPx = exactWrapPx
-                )
-                val insetX = ((bw - tight.widthPx.coerceAtMost(bw)) * 0.5f / bw).coerceIn(0f, 0.49f)
-                val insetY = ((bh - tight.heightPx.coerceAtMost(bh)) * 0.5f / bh).coerceIn(0f, 0.49f)
-                contentNorm = RectF(insetX, insetY, 1f - insetX, 1f - insetY)
-                bw to bh
-            }
-            is GroupLayer -> {
-                val doc = _document.value
-                val gm = LayerEffectsHelper.computeGroupBoxMetrics(
-                    group = target,
-                    canvasWpx = safeW,
-                    canvasHpx = safeH,
-                    baseUnitPx = baseUnitPx,
-                    density = density.coerceAtLeast(1f),
-                    fontRenderEngine = fontRenderEngine,
-                    emojiSourceMode = doc.emojiSourceMode,
-                    appEmojiFontId = doc.appEmojiFontId,
-                    imageSizeProvider = { img ->
-                        val b = _imageBitmaps.value[img.uriString]
-                        (b?.width ?: img.originalWidth.coerceAtLeast(1)) to (b?.height ?: img.originalHeight.coerceAtLeast(1))
-                    },
-                    imageOpaqueNormProvider = { img ->
-                        _imageBitmaps.value[img.uriString]?.let { b ->
-                            LayerEffectsHelper.computeTightOpaqueBoundsNorm(b, img.crop.normalized(), img.cropShape)
-                        }
-                    }
-                )
-                contentNorm = gm.contentNorm
-                gm.boxW to gm.boxH
-            }
-        }
-
-        val effLiveCrop = target.effectiveLiveCrop
-        val lc = effLiveCrop.normalized()
-        val baseL: Float
-        val baseT: Float
-        val baseR: Float
-        val baseB: Float
-        if (effLiveCrop.isFull()) {
-            baseL = contentNorm.left
-            baseT = contentNorm.top
-            baseR = contentNorm.right
-            baseB = contentNorm.bottom
-        } else {
-            val l = maxOf(contentNorm.left, lc.left)
-            val t = maxOf(contentNorm.top, lc.top)
-            val r = minOf(contentNorm.right, lc.right)
-            val b = minOf(contentNorm.bottom, lc.bottom)
-            if (r > l + 0.02f && b > t + 0.02f) {
-                baseL = l; baseT = t; baseR = r; baseB = b
-            } else {
-                baseL = contentNorm.left; baseT = contentNorm.top; baseR = contentNorm.right; baseB = contentNorm.bottom
-            }
-        }
-        val effNormL = if (target.flipHorizontal) (1f - baseR).coerceIn(0f, 1f) else baseL
-        val effNormR = if (target.flipHorizontal) (1f - baseL).coerceIn(0f, 1f) else baseR
-        val effNormT = if (target.flipVertical) (1f - baseB).coerceIn(0f, 1f) else baseT
-        val effNormB = if (target.flipVertical) (1f - baseT).coerceIn(0f, 1f) else baseB
-        val quadPts = LayerTransformMatrix.mapQuadForRect(
-            left = effNormL * boxWpx,
-            top = effNormT * boxHpx,
-            right = effNormR * boxWpx,
-            bottom = effNormB * boxHpx,
-            boxW = boxWpx,
-            boxH = boxHpx,
-            transform3D = target.transform3D
-        )
-
-        val sx1 = target.stretchX.coerceAtLeast(0.05f)
-        val sy1 = target.stretchY.coerceAtLeast(0.05f)
-        val rad = Math.toRadians(target.rotationDeg.toDouble())
-        val cosR = cos(rad).toFloat()
-        val sinR = sin(rad).toFloat()
-
-        var minRx1 = Float.POSITIVE_INFINITY
-        var maxRx1 = Float.NEGATIVE_INFINITY
-        var minRy1 = Float.POSITIVE_INFINITY
-        var maxRy1 = Float.NEGATIVE_INFINITY
-        for (i in 0 until 4) {
-            val lx = (quadPts[i * 2] - boxWpx * 0.5f) * sx1
-            val ly = (quadPts[i * 2 + 1] - boxHpx * 0.5f) * sy1
-            val rx = lx * cosR - ly * sinR
-            val ry = lx * sinR + ly * cosR
-            if (rx < minRx1) minRx1 = rx
-            if (rx > maxRx1) maxRx1 = rx
-            if (ry < minRy1) minRy1 = ry
-            if (ry > maxRy1) maxRy1 = ry
-        }
-
-        val unscaledW = (maxRx1 - minRx1).coerceAtLeast(4f)
-        val unscaledH = (maxRy1 - minRy1).coerceAtLeast(4f)
-        val targetScale = (if (fill) {
-            maxOf(safeW / unscaledW, safeH / unscaledH)
-        } else {
-            minOf(safeW / unscaledW, safeH / unscaledH)
-        }).coerceIn(0.002f, 200f)
-
-        val newOffsetX = -(minRx1 + maxRx1) * 0.5f * targetScale / safeW
-        val newOffsetY = -(minRy1 + maxRy1) * 0.5f * targetScale / safeH
-
-        val snap = CanvasFitSnapshot(
-            mode = modeKey,
-            prevScale = existingSnap?.prevScale ?: target.scale,
-            prevOffsetXNorm = existingSnap?.prevOffsetXNorm ?: target.offsetXNorm,
-            prevOffsetYNorm = existingSnap?.prevOffsetYNorm ?: target.offsetYNorm
-        )
-
-        commitChange { doc ->
-            doc.copy(
-                layers = mapLayerRecursive(doc.layers, selId) { layer ->
-                    if (layer.locked) {
-                        layer
-                    } else {
-                        layer.withBaseTransform(
-                            scale = targetScale,
-                            offsetXNorm = newOffsetX,
-                            offsetYNorm = newOffsetY
-                        ).withEffectToggles(fitSnapshot = snap)
-                    }
-                }
-            )
-        }
-    }
-
     fun resetAllSelectedLayer3D() {
         val selId = _document.value.selectedLayerId ?: return
         commitChange { doc ->
@@ -4025,178 +3639,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // =========================================================================
-    // IMPORTED ONNX BACKGROUND REMOVAL (1 GB - 5 GB+ SAFE)
-    // =========================================================================
-
-    fun onTopRemoveTabClicked() {
-        if (_isRemovingBackground.value) {
-            _activeToolDrawer.value = ToolDrawerTab.REMOVE
-            return
-        }
-        openToolDrawer(ToolDrawerTab.REMOVE)
-    }
-
-    fun cancelBgRemoval() {
-        (backgroundRemover as? OnnxBackgroundRemover)?.requestActiveTermination()
-        bgRemovalJob?.cancel()
-        bgRemovalJob = null
-        _isRemovingBackground.value = false
-        _runningBgModelId.value = null
-        _bgRemovalProgress.value = null
-        _bgRemovalStatusText.value = "Processing cancelled"
-        _statusBanner.value = "Background removal cancelled"
-    }
-
-    fun selectBgRemovalModel(modelId: String) {
-        if (_isRemovingBackground.value && _runningBgModelId.value != modelId) {
-            cancelBgRemoval()
-        }
-        _selectedBgModelId.value = modelId
-        viewModelScope.launch {
-            settingsRepository.setSelectedBgRemovalModelId(modelId)
-            val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return@launch
-            val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@launch
-            val (w, h) = selectedImageLayerDims()
-            withContext(Dispatchers.Default) {
-                runCatching { onnxRemover.evaluateStaticCompatibility(model, w, h) }
-            }
-        }
-    }
-
-    fun cycleBgModelNormalization(modelId: String) {
-        val current = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return
-        val next = current.normalization.next()
-        viewModelScope.launch {
-            bgModelRepository.updateNormalization(modelId, next)
-            _bgRemovalStatusText.value = "${current.displayName}: norm ${next.label}"
-            val updated = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return@launch
-            val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@launch
-            val (w, h) = selectedImageLayerDims()
-            withContext(Dispatchers.Default) {
-                runCatching { onnxRemover.evaluateStaticCompatibility(updated, w, h) }
-            }
-        }
-    }
-
-    fun deleteImportedBgModel(modelId: String) {
-        viewModelScope.launch {
-            val removed = bgModelRepository.deleteImportedModel(modelId)
-            if (removed) {
-                (backgroundRemover as? OnnxBackgroundRemover)?.removeReportForModel(modelId)
-                _compatibilityReports.value = _compatibilityReports.value - modelId
-                val remaining = bgModelRepository.models.value
-                if (_selectedBgModelId.value == modelId) {
-                    _selectedBgModelId.value = remaining.firstOrNull()?.id
-                }
-                if (_appliedBgModelId.value == modelId) {
-                    _appliedBgModelId.value = null
-                }
-                _statusBanner.value = "Removed ONNX model"
-            }
-        }
-    }
-
-    private fun selectedImageLayerDims(): Pair<Int, Int> {
-        val doc = _document.value
-        val imgLayer = findLayerRecursive(doc.layers, doc.selectedLayerId) as? ImageLayer
-        val w = imgLayer?.originalWidth?.takeIf { it > 0 } ?: 1024
-        val h = imgLayer?.originalHeight?.takeIf { it > 0 } ?: 1024
-        return w to h
-    }
-
-    fun inspectModelCompatibility(modelId: String) {
-        val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return
-        val (w, h) = selectedImageLayerDims()
-        viewModelScope.launch {
-            val report = withContext(Dispatchers.Default) {
-                val onnxRemover = backgroundRemover as? OnnxBackgroundRemover
-                if (onnxRemover != null) {
-                    onnxRemover.evaluateStaticCompatibility(model, w, h)
-                } else {
-                    OnnxCompatibilityEngine.evaluateStaticStages(
-                        context = context,
-                        model = model,
-                        sourceW = w,
-                        sourceH = h
-                    )
-                }
-            }
-            _compatibilityReports.value = _compatibilityReports.value + (model.id to report)
-        }
-    }
-
-    fun runFullCompatibilityCheckForModel(modelId: String) {
-        if (_checkingCompatibilityModelId.value != null || _isRemovingBackground.value) return
-        val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return
-        val (w, h) = selectedImageLayerDims()
-        viewModelScope.launch {
-            _checkingCompatibilityModelId.value = modelId
-            try {
-                val report = withContext(Dispatchers.Default) {
-                    val onnxRemover = backgroundRemover as? OnnxBackgroundRemover
-                    if (onnxRemover != null) {
-                        onnxRemover.runFullPreExecutionCheck(model, w, h)
-                    } else {
-                        OnnxCompatibilityEngine.evaluateStaticStages(
-                            context = context,
-                            model = model,
-                            sourceW = w,
-                            sourceH = h
-                        )
-                    }
-                }
-                _compatibilityReports.value = _compatibilityReports.value + (model.id to report)
-                if (report.overallStatus == com.example.bgremove.CompatibilityStatus.FAILED ||
-                    report.overallStatus == com.example.bgremove.CompatibilityStatus.NOT_SUPPORTED
-                ) {
-                    _bgRemovalStatusText.value = report.readinessSummary
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                val msg = DynamicOnnxEngine.formatFriendlyOnnxError(t, model)
-                _bgRemovalStatusText.value = msg
-                _statusBanner.value = msg
-            } finally {
-                _checkingCompatibilityModelId.value = null
-            }
-        }
-    }
-
-    fun importBgRemovalModelsOrZips(uris: List<Uri>) {
-        if (uris.isEmpty() || _isImportingBgModels.value) return
-        viewModelScope.launch {
-            _isImportingBgModels.value = true
-            _bgRemovalStatusText.value = "Importing & inspecting ONNX files..."
-            try {
-                val result = bgModelRepository.importFromUris(uris)
-                val importedModels = result.imported
-                if (importedModels.isNotEmpty()) {
-                    if (_selectedBgModelId.value == null) {
-                        _selectedBgModelId.value = importedModels.first().id
-                        settingsRepository.setSelectedBgRemovalModelId(importedModels.first().id)
-                    }
-                    val namesPreview = importedModels.take(3).joinToString(", ") { it.displayName }
-                    val suffix = if (importedModels.size > 3) " +${importedModels.size - 3} more" else ""
-                    val msg = "Loaded ${importedModels.size} ONNX model(s): $namesPreview$suffix"
-                    _bgRemovalStatusText.value = msg
-                    _statusBanner.value = msg
-                } else {
-                    val err = result.errorMessage ?: "No remover .onnx files found in selection"
-                    _bgRemovalStatusText.value = err
-                    _statusBanner.value = err
-                }
-            } catch (t: Throwable) {
-                val err = t.message ?: "Failed to import ONNX models"
-                _bgRemovalStatusText.value = err
-                _statusBanner.value = err
-            } finally {
-                _isImportingBgModels.value = false
-            }
-        }
-    }
-
-    // =========================================================================
     // ANDROID 16 ALL FILES ACCESS & UNIVERSAL IN-APP IMPORT SYSTEM
     // =========================================================================
 
@@ -4296,7 +3738,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val initialTab = when (importContext) {
             UniversalImportContext.ALL -> UniversalImportTab.ZIP
             UniversalImportContext.FONTS_ONLY -> UniversalImportTab.TEXT
-            UniversalImportContext.MODELS_ONLY -> UniversalImportTab.ONNX
         }
         val currentSortOrder = _universalImportState.value.sortOrder
         val immediateSnap = universalStorageBrowser.buildSnapshotFromItems(
@@ -4314,7 +3755,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             isAllFilesAccessGranted = granted,
             archiveItems = immediateSnap.archives,
             fontItems = immediateSnap.fonts,
-            onnxItems = immediateSnap.onnxModels,
             selectedItemIds = emptySet()
         )
         loadHistoryAndIncrementalScanIfNeeded()
@@ -4358,7 +3798,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             sortOrder = order,
             archiveItems = reSortedSnap.archives,
             fontItems = reSortedSnap.fonts,
-            onnxItems = reSortedSnap.onnxModels,
             fileListing = prev.fileListing.copy(
                 files = prev.fileListing.files.sortedWith(comparator)
             ),
@@ -4457,7 +3896,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isAllFilesAccessGranted = savedSnap.isAllFilesAccessGranted,
                 archiveItems = savedSnap.archives,
                 fontItems = savedSnap.fonts,
-                onnxItems = savedSnap.onnxModels,
                 fileListing = listing
             )
 
@@ -4485,7 +3923,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
                 archiveItems = mergedSnap.archives,
                 fontItems = mergedSnap.fonts,
-                onnxItems = mergedSnap.onnxModels,
                 grantedSafFolderCount = mergedSnap.grantedSafFolderCount
             )
         }
@@ -4524,7 +3961,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
                 archiveItems = mergedSnap.archives,
                 fontItems = mergedSnap.fonts,
-                onnxItems = mergedSnap.onnxModels,
                 grantedSafFolderCount = mergedSnap.grantedSafFolderCount,
                 fileListing = result.second
             )
@@ -4593,12 +4029,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isErrorStatus = true
                 )
             } else {
-                val summaryParts = buildList {
-                    if (outcome.fontsLoaded > 0) add("${outcome.fontsLoaded} font(s)")
-                    if (outcome.modelsLoaded > 0) add("${outcome.modelsLoaded} ONNX model(s)")
-                }
-                val msg = if (summaryParts.isNotEmpty()) {
-                    "Loaded ${summaryParts.joinToString(" & ")} directly from ${item.displayName}"
+                val msg = if (outcome.fontsLoaded > 0) {
+                    "Loaded ${outcome.fontsLoaded} font(s) directly from ${item.displayName}"
                 } else {
                     "Loaded ${item.displayName} directly"
                 }
@@ -4621,7 +4053,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val catalog = LinkedHashMap<String, ImportableFileItem>().apply {
             state.archiveItems.forEach { put(it.id, it) }
             state.fontItems.forEach { put(it.id, it) }
-            state.onnxItems.forEach { put(it.id, it) }
             state.fileListing.files.forEach { put(it.id, it) }
         }
         val selectedItems = state.selectedItemIds.mapNotNull { catalog[it] }
@@ -4634,7 +4065,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Handles multi-selected URIs from Google's native system file picker (OpenMultipleDocuments).
-     * Strictly filters supported formats (.zip, .ttf, .onnx) and copies read-only
+     * Strictly filters supported formats (.zip, .ttf) and copies read-only
      * into app-managed storage without altering original user files.
      */
     fun importFromSystemFilePickerUris(uris: List<Uri>) {
@@ -4678,11 +4109,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             if (resolved.first.isEmpty()) {
-                val allowedLabel = when (importContext) {
-                    UniversalImportContext.FONTS_ONLY -> ".ttf, .zip"
-                    UniversalImportContext.MODELS_ONLY -> ".onnx, .zip"
-                    UniversalImportContext.ALL -> ".zip, .ttf, .onnx"
-                }
+                val allowedLabel = ".ttf, .zip"
                 val err = "No supported files ($allowedLabel) in selection."
                 _universalImportState.value = _universalImportState.value.copy(
                     isImporting = false,
@@ -4721,7 +4148,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         var totalFontsImported = 0
         var totalDuplicateFonts = 0
-        var totalModelsImported = 0
         val errorMessages = mutableListOf<String>()
 
         for ((index, item) in items.withIndex()) {
@@ -4738,13 +4164,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val outcome = processSingleImportableItem(item, importContext)
             totalFontsImported += outcome.fontsImported
             totalDuplicateFonts += outcome.duplicateFonts
-            totalModelsImported += outcome.modelsImported
             outcome.errorMessage?.let { errorMessages.add(it) }
         }
 
         val importedParts = buildList {
             if (totalFontsImported > 0) add("$totalFontsImported font(s)")
-            if (totalModelsImported > 0) add("$totalModelsImported ONNX model(s)")
         }
 
         if (importedParts.isNotEmpty()) {
@@ -4795,7 +4219,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private data class DirectRunOutcome(
         val fontsLoaded: Int = 0,
-        val modelsLoaded: Int = 0,
         val errorMessage: String? = null
     )
 
@@ -4851,10 +4274,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val archiveKey = "${(sourceFile?.absolutePath ?: item.id).hashCode().toUInt().toString(16)}_${archiveStamp}_${importContext.name}"
                     val directZipRoot = File(context.cacheDir, "direct_zip_$archiveKey")
                     val cachedFontsDir = File(directZipRoot, "fonts")
-                    val cachedModelsDir = File(directZipRoot, "models")
                     val alreadyExtracted = directZipRoot.exists() &&
-                        ((cachedFontsDir.listFiles()?.isNotEmpty() == true) ||
-                            (cachedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }))
+                        (cachedFontsDir.listFiles()?.isNotEmpty() == true)
 
                     val outcome = if (alreadyExtracted) {
                         val existingFonts = cachedFontsDir.walkTopDown()
@@ -4867,13 +4288,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 )
                             }
                             .toList()
-                        val existingOnnx = cachedModelsDir.walkTopDown()
-                            .filter { it.isFile && it.extension.lowercase(java.util.Locale.ROOT) == "onnx" && it.length() > 16L }
-                            .toList()
                         com.example.importer.UniversalArchiveExtractionOutcome(
-                            fontCandidates = existingFonts,
-                            modelExtractionRoot = if (existingOnnx.isNotEmpty()) cachedModelsDir else null,
-                            onnxFiles = existingOnnx
+                            fontCandidates = existingFonts
                         )
                     } else {
                         directZipRoot.mkdirs()
@@ -4884,7 +4300,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 tempWorkRoot = directZipRoot
                             )
                         }
-                        if (res.fontCandidates.isEmpty() && res.onnxFiles.isEmpty()) {
+                        if (res.fontCandidates.isEmpty()) {
                             runCatching { directZipRoot.deleteRecursively() }
                         }
                         res
@@ -4912,47 +4328,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     firstSelectedFontId?.let { applyFontGloballyAndToSelection(it) }
 
-                    var modelsLoadedCount = 0
-                    var firstModel: com.example.bgremove.OnnxModelMetadata? = null
-                    var lastModelError: String? = null
-                    for (onnxFile in outcome.onnxFiles) {
-                        val modelRes = bgModelRepository.registerDirectOnnxFromFile(onnxFile, onnxFile.name)
-                        if (modelRes.imported.isNotEmpty()) {
-                            modelsLoadedCount += modelRes.imported.size
-                            if (firstModel == null) firstModel = modelRes.imported.first()
-                        } else if (modelRes.errorMessage != null) {
-                            lastModelError = modelRes.errorMessage
-                        }
-                    }
-                    if (firstModel != null) {
-                        val preloadErr = runCatching {
-                            (backgroundRemover as? com.example.bgremove.OnnxBackgroundRemover)?.preloadDirectSession(firstModel)
-                        }.exceptionOrNull()
-                        if (preloadErr != null) {
-                            if (preloadErr is kotlinx.coroutines.CancellationException) throw preloadErr
-                            bgModelRepository.deleteImportedModel(firstModel.id)
-                            return DirectRunOutcome(errorMessage = preloadErr.message ?: "Failed to load ${firstModel.displayName}")
-                        }
-                        _selectedBgModelId.value = firstModel.id
-                        _bgRemovalStatusText.value = "Loaded $modelsLoadedCount ONNX model(s) directly from ${item.displayName}"
-                    }
-
-                    val err = if (fontsLoadedCount == 0 && modelsLoadedCount == 0) {
-                        lastModelError ?: outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
+                    val err = if (fontsLoadedCount == 0) {
+                        outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
                     } else null
                     DirectRunOutcome(
                         fontsLoaded = fontsLoadedCount,
-                        modelsLoaded = modelsLoadedCount,
                         errorMessage = err
                     )
                 }
 
                 item.kind.isFont -> {
-                    if (importContext == UniversalImportContext.MODELS_ONLY) {
-                        return DirectRunOutcome(
-                            errorMessage = "Font files (.ttf) cannot be opened in Model mode."
-                        )
-                    }
                     val res = when (verified) {
                         is VerifiedSource.LocalFile ->
                             fontRepository.registerDirectFontFromFile(verified.file, item.displayName)
@@ -4972,37 +4357,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     DirectRunOutcome(fontsLoaded = 1)
                 }
 
-                item.kind.isModel -> {
-                    if (importContext == UniversalImportContext.FONTS_ONLY) {
-                        return DirectRunOutcome(
-                            errorMessage = "ONNX model files cannot be opened in Font mode."
-                        )
-                    }
-                    val res = when (verified) {
-                        is VerifiedSource.LocalFile ->
-                            bgModelRepository.registerDirectOnnxFromFile(verified.file, item.displayName)
-                        is VerifiedSource.ContentUri -> {
-                            val ephemeralDir = File(context.cacheDir, "direct_uri_${item.id.hashCode().toUInt().toString(16)}")
-                            bgModelRepository.registerDirectOnnxFromUri(verified.uri, item.displayName, ephemeralDir)
-                        }
-                        VerifiedSource.Unavailable ->
-                            return DirectRunOutcome(errorMessage = "Not available in device")
-                    }
-                    val model = res.imported.firstOrNull()
-                        ?: return DirectRunOutcome(errorMessage = res.errorMessage ?: "Failed to load ${item.displayName}.")
-
-                    val preloadErr = runCatching {
-                        (backgroundRemover as? com.example.bgremove.OnnxBackgroundRemover)?.preloadDirectSession(model)
-                    }.exceptionOrNull()
-                    if (preloadErr != null) {
-                        bgModelRepository.deleteImportedModel(model.id)
-                        return DirectRunOutcome(errorMessage = preloadErr.message ?: "Failed to load ${item.displayName}.")
-                    }
-                    _selectedBgModelId.value = model.id
-                    _bgRemovalStatusText.value = "Loaded ONNX model directly: ${model.displayName}"
-                    DirectRunOutcome(modelsLoaded = 1)
-                }
-
                 else -> DirectRunOutcome(errorMessage = "Unsupported file: ${item.displayName}")
             }
         } catch (t: Throwable) {
@@ -5013,7 +4367,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private data class SingleImportOutcome(
         val fontsImported: Int = 0,
         val duplicateFonts: Int = 0,
-        val modelsImported: Int = 0,
         val errorMessage: String? = null
     )
 
@@ -5041,7 +4394,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                         var importedFontsCount = 0
                         var duplicateFontsCount = 0
-                        var importedModelsCount = 0
 
                         if (outcome.fontCandidates.isNotEmpty()) {
                             val fontProgress = fontRepository.importLocalFontCandidates(
@@ -5058,24 +4410,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             refreshDiagnostics(includeDetails = false)
                         }
 
-                        val modelRoot = outcome.modelExtractionRoot
-                        if (modelRoot != null && outcome.onnxFiles.isNotEmpty()) {
-                            val modelRes = bgModelRepository.importExtractedModelDirectory(
-                                extractedRoot = modelRoot,
-                                archiveDisplayName = item.displayName
-                            )
-                            importedModelsCount = modelRes.imported.size
-                            if (modelRes.imported.isNotEmpty()) {
-                                val modelSummaryNames = modelRes.imported.take(2).joinToString(", ") { it.displayName }
-                                if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
-                                    _selectedBgModelId.value = modelRes.imported.first().id
-                                    settingsRepository.setSelectedBgRemovalModelId(modelRes.imported.first().id)
-                                }
-                                _bgRemovalStatusText.value = "Loaded ${modelRes.imported.size} ONNX model(s): $modelSummaryNames"
-                            }
-                        }
-
-                        val err = if (importedFontsCount == 0 && importedModelsCount == 0 && duplicateFontsCount == 0) {
+                        val err = if (importedFontsCount == 0 && duplicateFontsCount == 0) {
                             outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
                         } else {
                             null
@@ -5083,7 +4418,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         SingleImportOutcome(
                             fontsImported = importedFontsCount,
                             duplicateFonts = duplicateFontsCount,
-                            modelsImported = importedModelsCount,
                             errorMessage = err
                         )
                     } finally {
@@ -5092,11 +4426,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 item.kind.isFont -> {
-                    if (importContext == UniversalImportContext.MODELS_ONLY) {
-                        return SingleImportOutcome(
-                            errorMessage = "Font files (.ttf) cannot be imported in Model mode."
-                        )
-                    }
                     val progress = when (verified) {
                         is VerifiedSource.LocalFile -> fontRepository.importLocalFontCandidates(
                             candidates = listOf(Triple(verified.file, item.displayName, false)),
@@ -5124,32 +4453,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         duplicateFonts = dupCount,
                         errorMessage = err
                     )
-                }
-
-                item.kind.isModel -> {
-                    if (importContext == UniversalImportContext.FONTS_ONLY) {
-                        return SingleImportOutcome(
-                            errorMessage = "ONNX model files cannot be imported in Font mode."
-                        )
-                    }
-                    val res = bgModelRepository.importSingleOnnxFromPathOrUri(
-                        filePath = item.filePath,
-                        contentUriString = item.contentUriString,
-                        displayName = item.displayName
-                    )
-                    if (res.imported.isNotEmpty()) {
-                        val model = res.imported.first()
-                        if (_selectedBgModelId.value == null || importContext == UniversalImportContext.MODELS_ONLY) {
-                            _selectedBgModelId.value = model.id
-                            settingsRepository.setSelectedBgRemovalModelId(model.id)
-                        }
-                        _bgRemovalStatusText.value = "Loaded ONNX model: ${model.displayName}"
-                        SingleImportOutcome(modelsImported = res.imported.size)
-                    } else {
-                        SingleImportOutcome(
-                            errorMessage = res.errorMessage ?: "Failed to import ${item.displayName}."
-                        )
-                    }
                 }
 
                 else -> SingleImportOutcome(errorMessage = "Unsupported file: ${item.displayName}")
@@ -5186,246 +4489,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file_$fallbackIndex"
         }
         return name!! to size
-    }
-
-    fun applyOrProcessSelectedBgModel() {
-        if (_isRemovingBackground.value) {
-            cancelBgRemoval()
-            return
-        }
-        val available = bgModelRepository.models.value
-        val chosenId = _selectedBgModelId.value
-        val targetModel = available.firstOrNull { it.id == chosenId } ?: available.firstOrNull()
-        if (targetModel == null && backgroundRemover is OnnxBackgroundRemover) {
-            val msg = "No .onnx remover model loaded. Tap Import to add .zip or .onnx."
-            _bgRemovalStatusText.value = msg
-            _statusBanner.value = msg
-            return
-        }
-        removeBackgroundFromSelectedObject(overrideModelId = targetModel?.id)
-    }
-
-    fun removeBackgroundFromSelectedObject(
-        overrideModelId: String? = null
-    ) {
-        if (_isRemovingBackground.value && overrideModelId == null) return
-        val doc = _document.value
-        val selectedId = doc.selectedLayerId
-        if (selectedId == null) {
-            _statusBanner.value = "Please select an image on the canvas first"
-            return
-        }
-        val selected = findLayerRecursive(doc.layers, selectedId)
-        if (selected == null) {
-            _statusBanner.value = "Please select an image on the canvas first"
-            return
-        }
-        if (selected !is ImageLayer) {
-            _statusBanner.value = "Selected object is not an image. Please select an image layer."
-            return
-        }
-        if (selected.locked) {
-            _statusBanner.value = "Selected layer is locked. Unlock it to remove background."
-            return
-        }
-
-        val allModels = bgModelRepository.models.value
-        if (allModels.isEmpty() && backgroundRemover is OnnxBackgroundRemover) {
-            val msg = "No .onnx remover model loaded. Tap Import to add .zip or .onnx."
-            _bgRemovalStatusText.value = msg
-            _statusBanner.value = msg
-            return
-        }
-
-        bgRemovalJob?.cancel()
-        val targetLayer: ImageLayer = selected
-        val docId = doc.id
-        val sourceUri = targetLayer.originalBeforeBgRemoveUri ?: targetLayer.uriString
-        val preChosenModel = allModels.firstOrNull { it.id == (overrideModelId ?: _selectedBgModelId.value) }
-            ?: allModels.firstOrNull()
-        if (preChosenModel != null && backgroundRemover is OnnxBackgroundRemover) {
-            val mf = File(preChosenModel.filePath)
-            if (!mf.exists() || !mf.isFile || !mf.canRead()) {
-                _bgRemovalStatusText.value = "Not available in device"
-                _statusBanner.value = "Not available in device"
-                return
-            }
-        }
-        val isWarmSession = preChosenModel != null &&
-            (backgroundRemover as? OnnxBackgroundRemover)?.isSessionCached(preChosenModel) == true
-        val estSourcePixels = targetLayer.originalWidth.coerceAtLeast(256).toLong() *
-            targetLayer.originalHeight.coerceAtLeast(256).toLong()
-        val startEpochMs = System.currentTimeMillis()
-        val initialEstimatedTotalMs = bgInferenceTimeEstimator.estimateTotalDurationMs(
-            model = preChosenModel,
-            isSessionWarm = isWarmSession,
-            sourcePixels = estSourcePixels
-        ).coerceAtLeast(1000L)
-
-        val job = viewModelScope.launch {
-            _isRemovingBackground.value = true
-            _statusBanner.value = "Removing background..."
-            if (preChosenModel != null) {
-                _selectedBgModelId.value = preChosenModel.id
-                _runningBgModelId.value = preChosenModel.id
-                _bgRemovalStatusText.value = "Processing..."
-                _bgRemovalProgress.value = BgRemovalProgressState(
-                    modelId = preChosenModel.id,
-                    startEpochMs = startEpochMs,
-                    estimatedTotalMs = initialEstimatedTotalMs,
-                    elapsedMs = 0L
-                )
-            }
-            val tickerJob = if (preChosenModel != null) {
-                launch {
-                    while (isActive) {
-                        delay(250L)
-                        val nowElapsed = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(0L)
-                        val prev = _bgRemovalProgress.value
-                        if (prev != null && prev.modelId == preChosenModel.id) {
-                            _bgRemovalProgress.value = prev.copy(elapsedMs = nowElapsed)
-                        }
-                    }
-                }
-            } else {
-                null
-            }
-            try {
-                val outcome = withContext(Dispatchers.Default) {
-                    val sourceBitmap = try {
-                        mediaManager.decodeFullResolutionBitmapWithExif(sourceUri)
-                    } catch (_: OutOfMemoryError) {
-                        mediaManager.decodeRgba8888Bitmap(sourceUri, maxDimension = 2048)
-                    }
-                        ?: _imageBitmaps.value[sourceUri]?.let {
-                            if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null
-                        }
-                        ?: error("Unable to access the image of the selected layer.")
-
-                    val cutoutBitmap: Bitmap
-                    var usedModel: OnnxModelMetadata? = null
-                    var qualityScore: Float? = null
-                    var measuredColdLoadMs = 0L
-                    var resolvedDynamicDims: Pair<Int, Int>? = null
-                    try {
-                        val chosenModel = preChosenModel
-                        usedModel = chosenModel
-                        val remover = backgroundRemover
-                        if (chosenModel != null && remover is OnnxBackgroundRemover) {
-                            val execRes = remover.predictForegroundMatteWithTiming(
-                                sourceBitmap = sourceBitmap,
-                                model = chosenModel,
-                                onColdLoadMeasured = { coldMs ->
-                                    if (coldMs > 0L) {
-                                        val warmRunEstMs = bgInferenceTimeEstimator.estimateTotalDurationMs(
-                                            model = chosenModel,
-                                            isSessionWarm = true,
-                                            sourcePixels = sourceBitmap.width.toLong() * sourceBitmap.height.toLong()
-                                        )
-                                        val prevProg = _bgRemovalProgress.value
-                                        if (prevProg != null && prevProg.modelId == chosenModel.id) {
-                                            val refinedTotal = (coldMs + warmRunEstMs).coerceAtLeast(1000L)
-                                            _bgRemovalProgress.value = prevProg.copy(estimatedTotalMs = refinedTotal)
-                                        }
-                                    }
-                                }
-                            )
-                            qualityScore = execRes.qualityScore
-                            measuredColdLoadMs = execRes.coldLoadMs
-                            resolvedDynamicDims = execRes.resolvedDynamicDims
-                            cutoutBitmap = MatteCompositor.applyRefinedAlphaMaskToOriginal(sourceBitmap, execRes.matte)
-                        } else {
-                            val fallbackMeta = chosenModel ?: OnnxModelMetadata(
-                                id = "imported:custom.onnx",
-                                displayName = "Custom ONNX",
-                                fileName = "custom.onnx"
-                            )
-                            val matte = remover.predictForegroundMatte(sourceBitmap, fallbackMeta)
-                            cutoutBitmap = MatteCompositor.applySoftAlphaMaskToOriginal(sourceBitmap, matte)
-                        }
-                    } finally {
-                        if (!sourceBitmap.isRecycled) {
-                            sourceBitmap.recycle()
-                        }
-                    }
-
-                    val baseName = targetLayer.name.ifBlank { "cutout" } + "_nobg"
-                    val meta = mediaManager.saveBitmapLosslessToProjectMedia(
-                        bitmap = cutoutBitmap,
-                        projectId = docId,
-                        namePrefix = baseName
-                    )
-                    if (usedModel != null) {
-                        val totalDurationMs = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(100L)
-                        val infAndPostMs = (totalDurationMs - measuredColdLoadMs).coerceAtLeast(100L)
-                        bgInferenceTimeEstimator.recordActualTiming(
-                            model = usedModel,
-                            coldLoadMs = measuredColdLoadMs,
-                            inferenceAndPostMs = infAndPostMs
-                        )
-                        if (resolvedDynamicDims != null && (usedModel.inputWidth <= 0 || usedModel.inputHeight <= 0)) {
-                            bgModelRepository.updateResolvedDimensions(
-                                modelId = usedModel.id,
-                                width = resolvedDynamicDims.first,
-                                height = resolvedDynamicDims.second
-                            )
-                        }
-                    }
-                    Triple(meta, cutoutBitmap, usedModel to qualityScore)
-                }
-
-                val meta = outcome.first
-                val cutoutBitmap = outcome.second
-                val (usedModel, qualityScore) = outcome.third
-
-                val decodedMap = _imageBitmaps.value.toMutableMap()
-                decodedMap[meta.uriString] = cutoutBitmap
-                _imageBitmaps.value = decodedMap
-
-                commitChange { current ->
-                    current.copy(
-                        layers = mapLayerRecursive(current.layers, targetLayer.id) { l ->
-                            if (l is ImageLayer) {
-                                l.copy(
-                                    uriString = meta.uriString,
-                                    originalWidth = meta.width,
-                                    originalHeight = meta.height,
-                                    originalBeforeBgRemoveUri = sourceUri
-                                )
-                            } else l
-                        }
-                    )
-                }
-
-                _appliedBgModelId.value = usedModel?.id
-                _lastBgQualityScore.value = qualityScore
-                val usedName = usedModel?.displayName ?: "ONNX"
-                _bgRemovalStatusText.value = "Active: $usedName"
-                _statusBanner.value = "Background removed (${meta.width}×${meta.height}) • $usedName"
-                (backgroundRemover as? OnnxBackgroundRemover)?.let { onnxRemover ->
-                    _compatibilityReports.value = onnxRemover.compatibilityReports.value
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                val chosenModel = preChosenModel
-                val err = if (chosenModel != null) {
-                    DynamicOnnxEngine.formatFriendlyOnnxError(t, chosenModel)
-                } else {
-                    t.message ?: "Background removal failed. Please try again."
-                }
-                _bgRemovalStatusText.value = err
-                _statusBanner.value = err
-            } finally {
-                tickerJob?.cancel()
-                if (bgRemovalJob === coroutineContext[Job]) {
-                    _isRemovingBackground.value = false
-                    _runningBgModelId.value = null
-                    _bgRemovalProgress.value = null
-                }
-            }
-        }
-        bgRemovalJob = job
     }
 
     // =========================================================================
@@ -5928,8 +4991,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             canUndo = false,
             canRedo = false,
             previewRevision = _eraserState.value.previewRevision + 1,
-            isBgRemoveRefinement = false,
-            bgSourceUri = null,
             returnToTabName = ToolDrawerTab.NONE.name
         )
         _activeToolDrawer.value = ToolDrawerTab.ERASER
@@ -5946,126 +5007,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 BitmapFactory.decodeStream(stream)
             }
         }.getOrNull()
-    }
-
-    fun openBgRemoveEraserWorkspace(
-        density: Float = context.resources.displayMetrics.density.coerceAtLeast(1f)
-    ) {
-        endTransformTransaction()
-        if (_isInlineTextEditing.value) {
-            if (_document.value.selectedLayerId == null && _draftText.value.isNotBlank()) {
-                confirmTextBox()
-            } else {
-                _isInlineTextEditing.value = false
-            }
-        }
-        val selected = findLayerRecursive(_document.value.layers, _document.value.selectedLayerId)
-            as? ImageLayer ?: return
-        val sourceUri = selected.originalBeforeBgRemoveUri?.takeIf { it.isNotBlank() } ?: selected.uriString
-        val sourceBmp = resolveBitmapSync(sourceUri) ?: return
-        val cutoutBmp = resolveBitmapSync(selected.uriString) ?: sourceBmp
-
-        _isEditingFillMedia.value = false
-        _activeOutlineDetailMode.value = null
-        _showLayersDrawer.value = false
-        _showProjectsDrawer.value = false
-        _eyedropperTarget.value = EyedropperTarget.NONE
-        resetActiveDrawSession()
-        clearEraserSession()
-
-        val (vpW, vpH) = _canvasViewportSizePx.value.let {
-            it.first.coerceAtLeast(360f) to it.second.coerceAtLeast(360f)
-        }
-        val baseUnitPx = minOf(vpW, vpH)
-        val cropNorm = selected.crop.normalized()
-        val cropSrcW = ((cropNorm.right - cropNorm.left) * sourceBmp.width).roundToInt().coerceAtLeast(1)
-        val cropSrcH = ((cropNorm.bottom - cropNorm.top) * sourceBmp.height).roundToInt().coerceAtLeast(1)
-        val imgRatio = cropSrcW.toFloat() / cropSrcH.toFloat()
-        val nomW = ((if (imgRatio >= 1f) baseUnitPx * 0.85f else baseUnitPx * 0.85f * imgRatio) * selected.stretchX.coerceIn(0.15f, 4f)).coerceAtLeast(24f)
-        val nomH = ((if (imgRatio >= 1f) baseUnitPx * 0.85f / imgRatio else baseUnitPx * 0.85f) * selected.stretchY.coerceIn(0.15f, 4f)).coerceAtLeast(24f)
-
-        val padW = nomW * EraserEngine.MASK_PAD_RATIO
-        val padH = nomH * EraserEngine.MASK_PAD_RATIO
-        val renderScale = (1800f / maxOf(padW, padH).coerceAtLeast(1f)).coerceIn(0.4f, 4.0f)
-        val outW = (padW * renderScale).roundToInt().coerceIn(64, 2200)
-        val outH = (padH * renderScale).roundToInt().coerceIn(64, 2200)
-
-        val innerW = outW / EraserEngine.MASK_PAD_RATIO
-        val innerH = outH / EraserEngine.MASK_PAD_RATIO
-        val innerDst = RectF(
-            (outW - innerW) * 0.5f,
-            (outH - innerH) * 0.5f,
-            (outW + innerW) * 0.5f,
-            (outH + innerH) * 0.5f
-        )
-
-        // Target preview displays original pre-BG-removal pixels so Restore reveals original photo areas
-        val targetBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val tc = Canvas(targetBmp)
-        val srcRect = android.graphics.Rect(
-            (cropNorm.left * sourceBmp.width).roundToInt().coerceIn(0, (sourceBmp.width - 1).coerceAtLeast(0)),
-            (cropNorm.top * sourceBmp.height).roundToInt().coerceIn(0, (sourceBmp.height - 1).coerceAtLeast(0)),
-            (cropNorm.right * sourceBmp.width).roundToInt().coerceIn(1, sourceBmp.width.coerceAtLeast(1)),
-            (cropNorm.bottom * sourceBmp.height).roundToInt().coerceIn(1, sourceBmp.height.coerceAtLeast(1))
-        )
-        val targetPaint = android.graphics.Paint(
-            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
-        ).apply {
-            if (!selected.adjustments.isIdentity()) {
-                colorFilter = android.graphics.ColorMatrixColorFilter(
-                    MediaStorageManager.buildColorMatrix(selected.adjustments)
-                )
-            }
-        }
-        tc.drawBitmap(sourceBmp, srcRect, innerDst, targetPaint)
-
-        // Initial mask matches current BG-removed cutout alpha (plus any prior erase mask)
-        val maskBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val mc = Canvas(maskBmp)
-        val cutCropRect = android.graphics.Rect(
-            (cropNorm.left * cutoutBmp.width).roundToInt().coerceIn(0, (cutoutBmp.width - 1).coerceAtLeast(0)),
-            (cropNorm.top * cutoutBmp.height).roundToInt().coerceIn(0, (cutoutBmp.height - 1).coerceAtLeast(0)),
-            (cropNorm.right * cutoutBmp.width).roundToInt().coerceIn(1, cutoutBmp.width.coerceAtLeast(1)),
-            (cropNorm.bottom * cutoutBmp.height).roundToInt().coerceIn(1, cutoutBmp.height.coerceAtLeast(1))
-        )
-        val whiteAlphaPaint = android.graphics.Paint(
-            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
-        ).apply {
-            colorFilter = android.graphics.ColorMatrixColorFilter(
-                floatArrayOf(
-                    0f, 0f, 0f, 0f, 255f,
-                    0f, 0f, 0f, 0f, 255f,
-                    0f, 0f, 0f, 0f, 255f,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-        }
-        mc.drawBitmap(cutoutBmp, cutCropRect, innerDst, whiteAlphaPaint)
-
-        val existingMask = selected.eraseMaskUri?.takeIf { it.isNotBlank() }?.let { resolveBitmapSync(it) }
-        if (existingMask != null && !existingMask.isRecycled) {
-            val mulPaint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
-            ).apply {
-                xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            }
-            mc.drawBitmap(existingMask, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), mulPaint)
-        }
-
-        _eraserTargetBitmap.value = targetBmp
-        _eraserMaskBitmap.value = maskBmp
-        _eraserState.value = _eraserState.value.copy(
-            layerId = selected.id,
-            flipHorizontal = selected.flipHorizontal,
-            flipVertical = selected.flipVertical,
-            canUndo = false,
-            canRedo = false,
-            previewRevision = _eraserState.value.previewRevision + 1,
-            isBgRemoveRefinement = true,
-            bgSourceUri = sourceUri,
-            returnToTabName = ToolDrawerTab.REMOVE.name
-        )
-        _activeToolDrawer.value = ToolDrawerTab.ERASER
     }
 
     fun setEraserMode(mode: EraserMode) {
@@ -6276,99 +5217,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (stateSnapshot.isBgRemoveRefinement) {
-            val targetLayer = findLayerRecursive(_document.value.layers, layerId) as? ImageLayer
-            val bgSourceUri = stateSnapshot.bgSourceUri ?: targetLayer?.uriString
-            val sourceBmp = targetLayer?.let { resolveBitmapSync(bgSourceUri) }
-            val cutoutBmp = targetLayer?.let { resolveBitmapSync(it.uriString) }
-            if (targetLayer != null && sourceBmp != null && !sourceBmp.isRecycled) {
-                val maskSnap = mask.copy(Bitmap.Config.ARGB_8888, false)
-                val mw = maskSnap.width.toFloat()
-                val mh = maskSnap.height.toFloat()
-                val innerW = mw / EraserEngine.MASK_PAD_RATIO
-                val innerH = mh / EraserEngine.MASK_PAD_RATIO
-                val innerRect = android.graphics.Rect(
-                    ((mw - innerW) * 0.5f).roundToInt().coerceIn(0, (maskSnap.width - 1).coerceAtLeast(0)),
-                    ((mh - innerH) * 0.5f).roundToInt().coerceIn(0, (maskSnap.height - 1).coerceAtLeast(0)),
-                    ((mw + innerW) * 0.5f).roundToInt().coerceIn(1, maskSnap.width.coerceAtLeast(1)),
-                    ((mh + innerH) * 0.5f).roundToInt().coerceIn(1, maskSnap.height.coerceAtLeast(1))
-                )
-
-                val cropNorm = targetLayer.crop.normalized()
-                val outW = sourceBmp.width.coerceAtLeast(1)
-                val outH = sourceBmp.height.coerceAtLeast(1)
-                val flattened = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                val fc = Canvas(flattened)
-                val dstInPaint = android.graphics.Paint(
-                    android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
-                ).apply {
-                    xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                }
-
-                if (cropNorm.isFull()) {
-                    fc.drawBitmap(sourceBmp, 0f, 0f, null)
-                    fc.drawBitmap(maskSnap, innerRect, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), dstInPaint)
-                } else {
-                    if (cutoutBmp != null && !cutoutBmp.isRecycled) {
-                        fc.drawBitmap(cutoutBmp, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), null)
-                    }
-                    val srcCropRect = android.graphics.Rect(
-                        (cropNorm.left * outW).roundToInt().coerceIn(0, (outW - 1).coerceAtLeast(0)),
-                        (cropNorm.top * outH).roundToInt().coerceIn(0, (outH - 1).coerceAtLeast(0)),
-                        (cropNorm.right * outW).roundToInt().coerceIn(1, outW.coerceAtLeast(1)),
-                        (cropNorm.bottom * outH).roundToInt().coerceIn(1, outH.coerceAtLeast(1))
-                    )
-                    val dstCropRectF = RectF(srcCropRect)
-                    val clearPaint = android.graphics.Paint().apply {
-                        xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                    }
-                    fc.drawRect(dstCropRectF, clearPaint)
-                    val saveId = fc.saveLayer(dstCropRectF, null)
-                    fc.drawBitmap(sourceBmp, srcCropRect, dstCropRectF, null)
-                    fc.drawBitmap(maskSnap, innerRect, dstCropRectF, dstInPaint)
-                    fc.restoreToCount(saveId)
-                }
-                maskSnap.recycle()
-
-                val baseName = targetLayer.name.ifBlank { "cutout" } + "_refined"
-                val destFile = mediaManager.createProjectMediaPngFile(_document.value.id, baseName)
-                val refinedUri = destFile.absolutePath
-
-                val map = _imageBitmaps.value.toMutableMap()
-                map[refinedUri] = flattened
-                _imageBitmaps.value = map
-
-                commitChange { current ->
-                    current.copy(
-                        layers = mapLayerRecursive(current.layers, layerId) { layer ->
-                            if (layer is ImageLayer) {
-                                layer.copy(
-                                    uriString = refinedUri,
-                                    originalWidth = flattened.width,
-                                    originalHeight = flattened.height,
-                                    eraseMaskUri = null
-                                )
-                            } else layer
-                        }
-                    )
-                }
-
-                viewModelScope.launch(Dispatchers.IO) {
-                    eraserPersistMutex.withLock {
-                        runCatching {
-                            mediaManager.writeBitmapPngToFile(flattened, destFile)
-                        }
-                    }
-                }
-            }
-
-            clearEraserSession()
-            if (_activeToolDrawer.value == ToolDrawerTab.ERASER) {
-                _activeToolDrawer.value = returnTab
-            }
-            return
-        }
-
         if (EraserEngine.isMaskAllOpaque(mask)) {
             commitChange { current ->
                 current.copy(
@@ -6428,8 +5276,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             layerId = null,
             canUndo = false,
             canRedo = false,
-            isBgRemoveRefinement = false,
-            bgSourceUri = null,
             returnToTabName = ToolDrawerTab.NONE.name
         )
     }

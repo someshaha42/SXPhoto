@@ -45,8 +45,6 @@ import com.example.fonts.FontRepository
 import com.example.fonts.FontSource
 import com.example.model.CanvasDimensions
 import com.example.model.GroupLayer
-import com.example.model.HslTargetAdjustment
-import com.example.model.ImageAdjustments
 import com.example.model.ImageCropRect
 import com.example.model.ImageCropShape
 import com.example.model.ImageLayer
@@ -59,7 +57,6 @@ import com.example.model.ThreeDStyleType
 import com.example.data.SavedMediaItem
 import com.example.ui.ExportFeedbackState
 import com.example.ui.ExportPreviewState
-import com.example.ui.EyedropperTarget
 import com.example.ui.PendingImportPhoto
 import com.example.ui.StudioViewModel
 import com.example.ui.ToolDrawerTab
@@ -339,7 +336,9 @@ class ComposeRegressionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("three_dot_menu_button").assertDoesNotExist()
         composeRule.onNodeWithTag("menu_my_projects").assertDoesNotExist()
-        composeRule.onNodeWithTag("top_tool_remove").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_tool_remove").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_adjust").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_web").assertDoesNotExist()
         composeRule.onNodeWithText("1. Canvas").assertDoesNotExist()
         composeRule.onNodeWithText("2. Background").assertDoesNotExist()
@@ -441,7 +440,7 @@ class ComposeRegressionTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("three_dot_menu_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("top_tool_remove").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_tool_remove").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_web").assertDoesNotExist()
 
         // Bottom horizontal layer strip is removed and middle canvas sits strictly between top bar and bottom dock
@@ -585,7 +584,8 @@ class ComposeRegressionTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("top_tool_crop").assertIsDisplayed()
-        composeRule.onNodeWithTag("top_tool_position").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_tool_remove").assertDoesNotExist()
 
         // Text mode has 6 bottom tools -> fits in single 2x4 (8-slot) page without pagination
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
@@ -1208,9 +1208,9 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
 
-        // Position is permanent in Top Bar beside Crop; 3D tab & 3D panel are completely removed
+        // Crop remains in Top Bar; Position and 3D tabs are completely removed
         composeRule.onNodeWithTag("top_tool_crop").assertIsDisplayed()
-        composeRule.onNodeWithTag("top_tool_position").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.onNodeWithTag("top_tool_3d").assertDoesNotExist()
         composeRule.onNodeWithTag("three_d_floating_panel").assertDoesNotExist()
 
@@ -2028,23 +2028,15 @@ class ComposeRegressionTest {
         assertEquals("Selection box width must not grow when Outline/BG/3D increase", initialW, effectW, 1.5f)
         assertEquals("Selection box height must not grow when Outline/BG/3D increase", initialH, effectH, 1.5f)
 
-        // 4. Position tab (permanent in Top Bar) exposes Flip H/Flip V/Fit/Fill and toggles flipVertical cleanly; Format excludes them
+        // 4. Format and Position tools stay absent; top Position tab is removed
         composeRule.onNodeWithTag("bottom_tool_format").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("format_flip_v_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("top_tool_position").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("position_tool_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_flip_v_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertTrue((StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer).flipVertical)
-        composeRule.onNodeWithTag("position_flip_v_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertFalse((StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer).flipVertical)
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.runOnUiThread { vm.closeToolDrawer() }
         composeRule.waitForIdle()
 
-        // 5. Bottom dock shows all 6 Text tools in a 2x4 (8-slot) layout on Page 1
+        // 5. Bottom dock shows Text tools in a 2x4 (8-slot) layout on Page 1
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
@@ -2056,7 +2048,7 @@ class ComposeRegressionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun photoModeExcludesFormatAndBottomPositionWhileExposingTopPositionAndOutlineShadowAnd3D() {
+    fun photoModeExcludesFormatAdjustAndPositionWhileExposingOutlineShadowAnd3D() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val imgFile = java.io.File(ctx.cacheDir, "photo_format_outline_test.png")
         Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -2086,22 +2078,14 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
 
-        // Photo dock removes Format & Position and shows Color, Adjust, Texture, Outline
+        // Photo dock removes Format, Adjust & Position and shows Color, Texture, Outline
         composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_position").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_adjust").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_adjust").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
-
-        // Top Position tab works on Photo with Flip/Fit/Fill
-        composeRule.onNodeWithTag("top_tool_position").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("position_flip_h_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertTrue(StudioViewModel.findLayerRecursive(vm.document.value.layers, photoId)!!.flipHorizontal)
-        composeRule.runOnUiThread { vm.closeToolDrawer() }
-        composeRule.waitForIdle()
 
         // Outline Shadow exposes ONLY Thickness, Distance, and separate Color (no 3D/angle/direction)
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed().performClick()
@@ -2655,9 +2639,9 @@ class ComposeRegressionTest {
 
         assertTrue(StudioViewModel.findLayerRecursive(vm.document.value.layers, groupId) is GroupLayer)
 
-        // All 6 Text bottom tools + Top Crop/Position must appear for Pure-Text Group
+        // All 6 Text bottom tools + Top Crop must appear for Pure-Text Group; Position is removed
         composeRule.onNodeWithTag("top_tool_crop").assertIsDisplayed()
-        composeRule.onNodeWithTag("top_tool_position").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_font").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_format").assertIsDisplayed()
@@ -2731,7 +2715,7 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun mixedAndPhotoGroupActsAsPhotoModeAndAppliesAdjustEdits() {
+    fun mixedAndPhotoGroupActsAsPhotoModeAndExcludesAdjustTab() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val imgFile = java.io.File(ctx.cacheDir, "mixed_group_test.png")
         Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -2766,30 +2750,20 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
 
-        // Mixed group acts as Photo mode: Color, Adjust, Texture, Outline shown; Font/Format/Spacing hidden
+        // Mixed group acts as Photo mode: Color, Texture, Outline shown; Adjust/Font/Format/Spacing hidden
         composeRule.onNodeWithTag("bottom_tool_color").assertIsDisplayed()
-        composeRule.onNodeWithTag("bottom_tool_adjust").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_texture").assertIsDisplayed()
         composeRule.onNodeWithTag("bottom_tool_outline").assertIsDisplayed()
+        composeRule.onNodeWithTag("bottom_tool_adjust").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_font").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_format").assertDoesNotExist()
         composeRule.onNodeWithTag("bottom_tool_spacing").assertDoesNotExist()
 
-        // Open Adjust -> group stays selected, and updating adjustments applies to ImageLayer descendant
-        composeRule.onNodeWithTag("bottom_tool_adjust").performClick()
+        // Open Color -> group stays selected cleanly
+        composeRule.onNodeWithTag("bottom_tool_color").performClick()
         composeRule.waitForIdle()
-        assertEquals("Group must stay selected in Adjust mode", groupId, vm.document.value.selectedLayerId)
-
-        composeRule.runOnUiThread {
-            vm.updateSelectedImageAdjustments { it.copy(brightness = 0.4f, saturation = 1.6f) }
-            vm.endTransformTransaction()
-        }
-        composeRule.waitForIdle()
-
-        val groupAfter = StudioViewModel.findLayerRecursive(vm.document.value.layers, groupId) as GroupLayer
-        val imgAfter = groupAfter.children.filterIsInstance<ImageLayer>().first()
-        assertEquals(0.4f, imgAfter.adjustments.brightness, 0.001f)
-        assertEquals(1.6f, imgAfter.adjustments.saturation, 0.001f)
+        assertEquals("Group must stay selected in Color mode", groupId, vm.document.value.selectedLayerId)
+        imgFile.delete()
     }
 
     @Test
@@ -3047,15 +3021,11 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun positionTabShowsFourCornerHandlesAndRevertsOnExit() {
+    fun layersDrawerPlacesDuplicateAndFlipHNextToHideLockDeleteAtSameButtonSize() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
         val vm = StudioViewModel(ctx)
         vm.createNewProject()
-        val textId = vm.addTextLayer("CORNERS")!!
-        composeRule.runOnUiThread {
-            vm.transformLayerTransient(textId, deltaXNorm = 0f, deltaYNorm = -0.28f, scaleFactor = 1f, rotationDelta = 0f)
-            vm.endTransformTransaction()
-        }
+        val textId = vm.addTextLayer("LAYER OPS")!!
 
         composeRule.setContent {
             PixelForgeTheme(darkTheme = true) {
@@ -3069,113 +3039,46 @@ class ComposeRegressionTest {
         }
         composeRule.waitForIdle()
 
-        // Normal selection mode should NOT show Position 4-corner handles
-        composeRule.onNodeWithTag("selection_bounding_box_$textId").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_corner_handles_overlay_$textId").assertDoesNotExist()
+        // Removed tabs stay completely absent
+        composeRule.onNodeWithTag("top_tool_remove").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_tool_position").assertDoesNotExist()
+        composeRule.onNodeWithTag("bottom_tool_adjust").assertDoesNotExist()
 
-        // Open Position tab -> 4-corner handles appear
-        composeRule.runOnUiThread { vm.openToolDrawer(ToolDrawerTab.POSITION) }
+        // Open Layers Drawer
+        composeRule.onNodeWithTag("top_layers_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("position_corner_handles_overlay_$textId").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_corner_delete").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_corner_rotate").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_corner_flip").assertIsDisplayed()
-        composeRule.onNodeWithTag("position_corner_zoom").assertIsDisplayed()
+        composeRule.onNodeWithTag("layers_side_drawer").assertIsDisplayed()
 
-        // Tapping bottom-left Flip handle horizontally flips the layer
-        composeRule.onNodeWithTag("position_corner_flip").performClick()
+        // All 5 action buttons render side-by-side in order: Duplicate, Flip H, Hide, Lock, Delete
+        val dupBounds = composeRule.onNodeWithTag("drawer_duplicate_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        val flipHBounds = composeRule.onNodeWithTag("drawer_flip_h_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        val hideBounds = composeRule.onNodeWithTag("drawer_hide_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        val lockBounds = composeRule.onNodeWithTag("drawer_lock_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+        val deleteBounds = composeRule.onNodeWithTag("drawer_delete_$textId", useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+
+        val hideW = (hideBounds.right - hideBounds.left).value
+        val hideH = (hideBounds.bottom - hideBounds.top).value
+        assertEquals("Hide button must retain its original 30.dp width", 30f, hideW, 1.5f)
+        assertEquals("Hide button must retain its original 30.dp height", 30f, hideH, 1.5f)
+        assertEquals("Duplicate button must match Hide button width", hideW, (dupBounds.right - dupBounds.left).value, 1.0f)
+        assertEquals("Flip H button must match Hide button width", hideW, (flipHBounds.right - flipHBounds.left).value, 1.0f)
+        assertEquals("Lock button must match Hide button width", hideW, (lockBounds.right - lockBounds.left).value, 1.0f)
+        assertEquals("Delete button must match Hide button width", hideW, (deleteBounds.right - deleteBounds.left).value, 1.0f)
+
+        assertTrue("Duplicate must sit to the left of Flip H", dupBounds.right <= flipHBounds.left + 0.5.dp)
+        assertTrue("Flip H must sit to the left of Hide", flipHBounds.right <= hideBounds.left + 0.5.dp)
+        assertTrue("Hide must sit to the left of Lock", hideBounds.right <= lockBounds.left + 0.5.dp)
+        assertTrue("Lock must sit to the left of Delete", lockBounds.right <= deleteBounds.left + 0.5.dp)
+
+        // Tapping Flip H in layer row flips layer horizontally
+        composeRule.onNodeWithTag("drawer_flip_h_$textId", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
-        assertTrue(
-            "Bottom-left Flip corner handle must toggle flipHorizontal",
-            (StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer).flipHorizontal
-        )
+        assertTrue((StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer).flipHorizontal)
 
-        // Exiting Position tab reverts cleanly back to normal selection outline
-        composeRule.runOnUiThread { vm.closeToolDrawer() }
+        // Tapping Duplicate in layer row duplicates the layer cleanly
+        composeRule.onNodeWithTag("drawer_duplicate_$textId", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("position_corner_handles_overlay_$textId").assertDoesNotExist()
-        composeRule.onNodeWithTag("selection_bounding_box_$textId").assertIsDisplayed()
-
-        // Re-opening Position and tapping Top-Left Cross deletes the object
-        composeRule.runOnUiThread { vm.openToolDrawer(ToolDrawerTab.POSITION) }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("position_corner_delete").performClick()
-        composeRule.waitForIdle()
-        assertNull(
-            "Top-left Cross handle must delete the selected layer",
-            StudioViewModel.findLayerRecursive(vm.document.value.layers, textId)
-        )
-    }
-
-    @Test
-    fun adjustTabRemovesBrightnessAndExposesRealHslColorPlate() {
-        val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val imgFile = java.io.File(ctx.cacheDir, "adjust_hsl_${System.nanoTime()}.png")
-        Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).also { bmp ->
-            bmp.eraseColor(android.graphics.Color.rgb(220, 40, 40))
-            java.io.FileOutputStream(imgFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bmp.recycle()
-        }
-
-        val vm = StudioViewModel(ctx)
-        vm.createNewProject()
-        vm.addImagesFromPicker(listOf(Uri.fromFile(imgFile)))
-
-        composeRule.setContent {
-            PixelForgeTheme(darkTheme = true) {
-                EditorScreen(
-                    viewModel = vm,
-                    onNavigateBack = {},
-                    onPickPhotosDirect = {},
-                    onOpenFontLibrary = {}
-                )
-            }
-        }
-        composeRule.waitUntil(timeoutMillis = 5000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            vm.document.value.layers.any { it is ImageLayer }
-        }
-
-        composeRule.runOnUiThread { vm.openToolDrawer(ToolDrawerTab.ADJUST) }
-        composeRule.waitForIdle()
-
-        // Brightness option must be completely removed on page 1 and page 2
-        composeRule.onNodeWithTag("adjust_param_brightness").assertDoesNotExist()
-        composeRule.onNodeWithTag("adjust_page_dot_1").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("adjust_param_brightness").assertDoesNotExist()
-
-        // Click HSL param on page 2
-        composeRule.onNodeWithTag("adjust_param_hsl").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("adjust_hsl_color_plate").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("adjust_hsl_eyedropper_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("adjust_hsl_hue_slider").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("adjust_hsl_saturation_slider").performScrollTo().assertIsDisplayed()
-
-        composeRule.onNodeWithTag("adjust_hsl_eyedropper_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertEquals(EyedropperTarget.ADJUST_HSL_COLOR, vm.eyedropperTarget.value)
-
-        composeRule.runOnUiThread {
-            vm.applyEyedropperColor(android.graphics.Color.rgb(20, 140, 230))
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("adjust_hsl_picked_swatch").performScrollTo().assertIsDisplayed()
-
-        // Verify HslColorProcessor modifies targeted pixels cleanly
-        val testBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
-        testBmp.eraseColor(android.graphics.Color.rgb(230, 30, 30))
-        val beforePx = testBmp.getPixel(8, 8)
-        com.example.data.HslColorProcessor.applyHslAdjustmentsIfNeeded(
-            testBmp,
-            ImageAdjustments(hslAdjustments = listOf(HslTargetAdjustment(targetHueDeg = 0f, hueShiftDeg = 120f, saturationShift = 0.2f)))
-        )
-        val afterPx = testBmp.getPixel(8, 8)
-        assertNotEquals(beforePx, afterPx)
-        testBmp.recycle()
-        imgFile.delete()
+        assertEquals(2, vm.document.value.layers.size)
     }
 
     @Test

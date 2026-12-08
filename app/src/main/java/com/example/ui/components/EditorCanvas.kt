@@ -39,11 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -141,7 +137,6 @@ fun EditorCanvasViewport(
     isZoomMode: Boolean,
     isCropMode: Boolean = false,
     isStretchMode: Boolean = false,
-    isPositionMode: Boolean = false,
     isEditingFillMedia: Boolean = false,
     isPreviewMirror: Boolean = false,
     isCreatorViewActive: Boolean = false,
@@ -814,7 +809,6 @@ fun EditorCanvasViewport(
                                 isZoomMode = isZoomMode,
                                 isCropMode = isCropMode,
                                 isStretchMode = isStretchMode,
-                                isPositionMode = isPositionMode,
                                 isEditingFillMedia = isEditingFillMedia,
                                 isPreviewMirror = isPreviewMirror,
                                 isCreatorViewActive = isCreatorViewActive,
@@ -1091,7 +1085,6 @@ private fun RenderCanvasLayerNode(
     isZoomMode: Boolean,
     isCropMode: Boolean,
     isStretchMode: Boolean = false,
-    isPositionMode: Boolean = false,
     isEditingFillMedia: Boolean,
     isPreviewMirror: Boolean,
     isCreatorViewActive: Boolean,
@@ -1180,13 +1173,6 @@ private fun RenderCanvasLayerNode(
         !isBeingCropped &&
         !isFillMediaEditActive &&
         !isBeingStretched
-    val showPositionCorners = isPositionMode &&
-        isPrimarySelected &&
-        parentGroup == null &&
-        !isBeingCropped &&
-        !isFillMediaEditActive &&
-        !isBeingStretched &&
-        !effectiveLocked
     val hideSelectionVisuals = isCreatorViewActive && !isPreviewMirror
     val dotAccent = if (isPrimarySelected) Color(0xFF54C5F8) else StudioEmerald
 
@@ -1199,6 +1185,8 @@ private fun RenderCanvasLayerNode(
     val liveOnLayerDoubleTapped by rememberUpdatedState(onLayerDoubleTapped)
     val liveLocks by rememberUpdatedState(transformLocks)
     val liveCanvasZoom by rememberUpdatedState(canvasZoom)
+    val liveCanvasWpx by rememberUpdatedState(canvasWpx)
+    val liveCanvasHpx by rememberUpdatedState(canvasHpx)
     val liveParentScale by rememberUpdatedState(parentScale)
     val isTargetCurrentlySelected: () -> Boolean = {
         !effectiveLocked && (
@@ -1282,7 +1270,7 @@ private fun RenderCanvasLayerNode(
                         }
                     }
                 }
-                .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
+                .pointerInput(interactiveTargetId, effectiveLocked) {
                     if (effectiveLocked) return@pointerInput
                     detectTwoStageLayerMoveZoomAndTap(
                         interactiveTargetId = interactiveTargetId,
@@ -1302,8 +1290,8 @@ private fun RenderCanvasLayerNode(
                                 val dyCanvasPx = screenDy / safeCanvasZ
                                 onTransformLayer(
                                     interactiveTargetId,
-                                    dxCanvasPx / canvasWpx.coerceAtLeast(1f),
-                                    dyCanvasPx / canvasHpx.coerceAtLeast(1f),
+                                    dxCanvasPx / liveCanvasWpx.coerceAtLeast(1f),
+                                    dyCanvasPx / liveCanvasHpx.coerceAtLeast(1f),
                                     1f,
                                     0f,
                                     1f,
@@ -1447,7 +1435,7 @@ private fun RenderCanvasLayerNode(
                             }
                         }
                     }
-                    .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
+                    .pointerInput(interactiveTargetId, effectiveLocked, "tinyTouchAssist") {
                         if (effectiveLocked) return@pointerInput
                         detectTwoStageLayerMoveZoomAndTap(
                             interactiveTargetId = interactiveTargetId,
@@ -1464,8 +1452,8 @@ private fun RenderCanvasLayerNode(
                                 if (!liveLocks.positionLocked) {
                                     onTransformLayer(
                                         interactiveTargetId,
-                                        screenDx / canvasWpx.coerceAtLeast(1f),
-                                        screenDy / canvasHpx.coerceAtLeast(1f),
+                                        screenDx / liveCanvasWpx.coerceAtLeast(1f),
+                                        screenDy / liveCanvasHpx.coerceAtLeast(1f),
                                         1f,
                                         0f,
                                         1f,
@@ -1849,7 +1837,6 @@ private fun RenderCanvasLayerNode(
                                 parentScale = parentScale,
                                 canvasZoom = canvasZoom,
                                 hideVisuals = hideSelectionVisuals,
-                                showPositionCorners = showPositionCorners,
                                 canvasWpx = canvasWpx,
                                 canvasHpx = canvasHpx,
                                 rotationLocked = transformLocks.rotationLocked,
@@ -1948,7 +1935,6 @@ private fun RenderCanvasLayerNode(
                                         isZoomMode = isZoomMode,
                                         isCropMode = isCropMode,
                                         isStretchMode = isStretchMode,
-                                        isPositionMode = isPositionMode,
                                         isEditingFillMedia = isEditingFillMedia,
                                         isPreviewMirror = isPreviewMirror,
                                         isCreatorViewActive = isCreatorViewActive,
@@ -2023,7 +2009,6 @@ private fun RenderCanvasLayerNode(
                                 parentScale = parentScale,
                                 canvasZoom = canvasZoom,
                                 hideVisuals = hideSelectionVisuals,
-                                showPositionCorners = showPositionCorners,
                                 canvasWpx = canvasWpx,
                                 canvasHpx = canvasHpx,
                                 rotationLocked = transformLocks.rotationLocked,
@@ -2382,7 +2367,6 @@ private fun RenderCanvasLayerNode(
                                     parentScale = parentScale,
                                     canvasZoom = canvasZoom,
                                     hideVisuals = hideSelectionVisuals,
-                                    showPositionCorners = showPositionCorners,
                                     canvasWpx = canvasWpx,
                                     canvasHpx = canvasHpx,
                                     rotationLocked = transformLocks.rotationLocked,
@@ -2608,7 +2592,6 @@ private fun RenderCanvasLayerNode(
                                     parentScale = parentScale,
                                     canvasZoom = canvasZoom,
                                     hideVisuals = hideSelectionVisuals,
-                                    showPositionCorners = showPositionCorners,
                                     canvasWpx = canvasWpx,
                                     canvasHpx = canvasHpx,
                                     rotationLocked = transformLocks.rotationLocked,
@@ -3069,7 +3052,6 @@ private fun RenderCanvasLayerNode(
                                 parentScale = parentScale,
                                 canvasZoom = canvasZoom,
                                 hideVisuals = hideSelectionVisuals,
-                                showPositionCorners = showPositionCorners,
                                 canvasWpx = canvasWpx,
                                 canvasHpx = canvasHpx,
                                 rotationLocked = transformLocks.rotationLocked,
@@ -3230,7 +3212,6 @@ private fun RenderCanvasLayerNode(
                                 parentScale = parentScale,
                                 canvasZoom = canvasZoom,
                                 hideVisuals = hideSelectionVisuals,
-                                showPositionCorners = showPositionCorners,
                                 canvasWpx = canvasWpx,
                                 canvasHpx = canvasHpx,
                                 rotationLocked = transformLocks.rotationLocked,
@@ -4015,7 +3996,6 @@ private fun SelectionDotHandlesOverlay(
     parentScale: Float = 1f,
     canvasZoom: Float = 1f,
     hideVisuals: Boolean = false,
-    showPositionCorners: Boolean = false,
     canvasWpx: Float = 0f,
     canvasHpx: Float = 0f,
     rotationLocked: Boolean = false,
@@ -4054,27 +4034,6 @@ private fun SelectionDotHandlesOverlay(
         silhouetteKey = silhouetteKey,
         silhouetteDrawer = silhouetteDrawer
     )
-    if (showPositionCorners) {
-        PositionCornerHandlesOverlay(
-            targetLayer = liveLayer,
-            boxWpx = boxWpx,
-            boxHpx = boxHpx,
-            originX = originX,
-            originY = originY,
-            localRect = localRect,
-            parentScale = parentScale,
-            canvasZoom = canvasZoom,
-            canvasWpx = canvasWpx,
-            canvasHpx = canvasHpx,
-            rotationLocked = rotationLocked,
-            zoomLocked = zoomLocked,
-            onDeleteLayer = onDeleteLayer,
-            onFlipHorizontalLayer = onFlipHorizontalLayer,
-            onTransformLayer = onTransformLayer,
-            onBeginTransaction = onBeginTransformTransaction,
-            onEndTransaction = onEndTransformTransaction
-        )
-    }
 }
 
 /**
@@ -4094,7 +4053,6 @@ private fun TextSelectionHandlesOverlay(
     parentScale: Float = 1f,
     canvasZoom: Float = 1f,
     hideVisuals: Boolean = false,
-    showPositionCorners: Boolean = false,
     canvasWpx: Float = 0f,
     canvasHpx: Float = 0f,
     rotationLocked: Boolean = false,
@@ -4133,427 +4091,6 @@ private fun TextSelectionHandlesOverlay(
         silhouetteKey = silhouetteKey,
         silhouetteDrawer = silhouetteDrawer
     )
-    if (showPositionCorners) {
-        PositionCornerHandlesOverlay(
-            targetLayer = liveLayer,
-            boxWpx = boxWpx,
-            boxHpx = boxHpx,
-            originX = originX,
-            originY = originY,
-            localRect = localRect,
-            parentScale = parentScale,
-            canvasZoom = canvasZoom,
-            canvasWpx = canvasWpx,
-            canvasHpx = canvasHpx,
-            rotationLocked = rotationLocked,
-            zoomLocked = zoomLocked,
-            onDeleteLayer = onDeleteLayer,
-            onFlipHorizontalLayer = onFlipHorizontalLayer,
-            onTransformLayer = onTransformLayer,
-            onBeginTransaction = onBeginTransformTransaction,
-            onEndTransaction = onEndTransformTransaction
-        )
-    }
-}
-
-/**
- * Interactive 4-corner handles shown exclusively while ToolDrawerTab.POSITION is active:
- * - Top-Left: Cross (Delete layer)
- * - Top-Right: Rotate (Drag gesture rotates around layer center)
- * - Bottom-Left: Flip Horizontal (Tap flips horizontally)
- * - Bottom-Right: Zoom (Drag gesture scales uniformly around layer center)
- */
-@Composable
-private fun PositionCornerHandlesOverlay(
-    targetLayer: EditorLayer,
-    boxWpx: Float,
-    boxHpx: Float,
-    originX: Float,
-    originY: Float,
-    localRect: RectF,
-    parentScale: Float,
-    canvasZoom: Float,
-    canvasWpx: Float,
-    canvasHpx: Float,
-    rotationLocked: Boolean,
-    zoomLocked: Boolean,
-    onDeleteLayer: (String) -> Unit,
-    onFlipHorizontalLayer: (String) -> Unit,
-    onTransformLayer: (
-        layerId: String,
-        dxNorm: Float,
-        dyNorm: Float,
-        scale: Float,
-        rotation: Float,
-        stretchX: Float,
-        stretchY: Float
-    ) -> Unit,
-    onBeginTransaction: () -> Unit,
-    onEndTransaction: () -> Unit
-) {
-    val density = LocalDensity.current
-    val liveLayer by rememberUpdatedState(targetLayer)
-    val liveParentScale by rememberUpdatedState(parentScale)
-    val liveCanvasZoom by rememberUpdatedState(canvasZoom)
-    val liveRotLocked by rememberUpdatedState(rotationLocked)
-    val liveZoomLocked by rememberUpdatedState(zoomLocked)
-    val liveOnTransform by rememberUpdatedState(onTransformLayer)
-
-    val effBounds = remember(localRect, boxWpx, boxHpx, targetLayer.transform3D) {
-        if (targetLayer.transform3D.isIdentity()) {
-            localRect
-        } else {
-            val quad = LayerTransformMatrix.mapQuadForRect(
-                left = localRect.left,
-                top = localRect.top,
-                right = localRect.right,
-                bottom = localRect.bottom,
-                boxW = boxWpx.coerceAtLeast(1f),
-                boxH = boxHpx.coerceAtLeast(1f),
-                transform3D = targetLayer.transform3D
-            )
-            val bb = LayerTransformMatrix.computeQuadBoundingBox(quad, paddingPx = 0f)
-            RectF(bb.minX, bb.minY, bb.maxX, bb.maxY)
-        }
-    }
-
-    val sl = originX + effBounds.left
-    val st = originY + effBounds.top
-    val sr = originX + effBounds.right
-    val sb = originY + effBounds.bottom
-
-    val sx = (targetLayer.scale * targetLayer.stretchX * parentScale * canvasZoom).coerceAtLeast(0.05f)
-    val sy = (targetLayer.scale * targetLayer.stretchY * parentScale * canvasZoom).coerceAtLeast(0.05f)
-    val liveSx by rememberUpdatedState(sx)
-    val liveSy by rememberUpdatedState(sy)
-
-    val lDp = with(density) { sl.toDp() }
-    val tDp = with(density) { st.toDp() }
-    val rDp = with(density) { sr.toDp() }
-    val bDp = with(density) { sb.toDp() }
-
-    val screenWpx = (sr - sl) * sx
-    val screenHpx = (sb - st) * sy
-    val minSpacingPx = with(density) { 54.dp.toPx() }
-    val outsetLocalX = (((minSpacingPx - screenWpx).coerceAtLeast(0f)) * 0.5f) / sx
-    val outsetLocalY = (((minSpacingPx - screenHpx).coerceAtLeast(0f)) * 0.5f) / sy
-    val outsetDpX = with(density) { outsetLocalX.toDp() }
-    val outsetDpY = with(density) { outsetLocalY.toDp() }
-
-    val tlX = sl - outsetLocalX
-    val trX = sr + outsetLocalX
-    val blX = sl - outsetLocalX
-    val brX = sr + outsetLocalX
-    val topY = st - outsetLocalY
-    val botY = sb + outsetLocalY
-
-    val tlDpX = lDp - outsetDpX
-    val trDpX = rDp + outsetDpX
-    val topDpY = tDp - outsetDpY
-    val botDpY = bDp + outsetDpY
-
-    val hitW = (48f / sx).coerceIn(0.5f, 480f).dp
-    val hitH = (48f / sy).coerceIn(0.5f, 480f).dp
-
-    fun mapHandleLocalToCanvasCenterRel(
-        cornerXpx: Float,
-        cornerYpx: Float,
-        localTouch: Offset
-    ): Offset {
-        val curHitWpx = (48f / liveSx).coerceIn(0.5f, 480f) * density.density
-        val curHitHpx = (48f / liveSy).coerceIn(0.5f, 480f) * density.density
-        val layerLocalX = cornerXpx - curHitWpx * 0.5f + localTouch.x
-        val layerLocalY = cornerYpx - curHitHpx * 0.5f + localTouch.y
-        val l = liveLayer
-        val ux = (layerLocalX - canvasWpx * 0.5f) * (l.scale * l.stretchX)
-        val uy = (layerLocalY - canvasHpx * 0.5f) * (l.scale * l.stretchY)
-        val rad = Math.toRadians(l.rotationDeg.toDouble())
-        val cosR = cos(rad).toFloat()
-        val sinR = sin(rad).toFloat()
-        return Offset(ux * cosR - uy * sinR, ux * sinR + uy * cosR)
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("position_corner_handles_overlay_${targetLayer.id}")
-    ) {
-        // Distinct 4-corner bracket frame overlay around the detected object edges
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val frameL = sl * sx
-            val frameT = st * sy
-            val frameR = sr * sx
-            val frameB = sb * sy
-            val fw = (frameR - frameL).coerceAtLeast(1f)
-            val fh = (frameB - frameT).coerceAtLeast(1f)
-            val arm = minOf(14.dp.toPx(), minOf(fw, fh) * 0.35f).coerceAtLeast(4.dp.toPx())
-            drawContext.canvas.save()
-            drawContext.canvas.scale(1f / sx, 1f / sy)
-            drawRect(
-                color = Color.White.copy(alpha = 0.45f),
-                topLeft = Offset(frameL, frameT),
-                size = Size(fw, fh),
-                style = Stroke(width = 1.dp.toPx())
-            )
-            drawRect(
-                color = MinimalistRoyalBlue.copy(alpha = 0.72f),
-                topLeft = Offset(frameL, frameT),
-                size = Size(fw, fh),
-                style = Stroke(width = 1.dp.toPx())
-            )
-            val bracketStroke = 2.5.dp.toPx()
-            val corners = listOf(
-                Triple(Offset(frameL, frameT), +1f, +1f),
-                Triple(Offset(frameR, frameT), -1f, +1f),
-                Triple(Offset(frameL, frameB), +1f, -1f),
-                Triple(Offset(frameR, frameB), -1f, -1f)
-            )
-            corners.forEach { (pt, dirX, dirY) ->
-                drawLine(
-                    color = MinimalistRoyalBlue,
-                    start = pt,
-                    end = Offset(pt.x + arm * dirX, pt.y),
-                    strokeWidth = bracketStroke
-                )
-                drawLine(
-                    color = MinimalistRoyalBlue,
-                    start = pt,
-                    end = Offset(pt.x, pt.y + arm * dirY),
-                    strokeWidth = bracketStroke
-                )
-            }
-            drawContext.canvas.restore()
-        }
-
-        val touchState = LocalDirectTouchLayerState.current
-
-        // Top-Left Corner: Delete (Cross)
-        Box(
-            modifier = Modifier
-                .offset(x = tlDpX - hitW * 0.5f, y = topDpY - hitH * 0.5f)
-                .size(width = hitW, height = hitH)
-                .pointerInput("position_delete_claim", targetLayer.id) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        touchState?.claimedByHandle = true
-                        touchState?.suppressTapUntilAllUp = true
-                    }
-                }
-                .clickable { onDeleteLayer(liveLayer.id) }
-                .testTag("position_corner_delete"),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = 1f / sx
-                        scaleY = 1f / sy
-                    }
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(StudioCoral)
-                    .border(1.8.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Delete Layer",
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-
-        // Top-Right Corner: Rotate Gesture
-        Box(
-            modifier = Modifier
-                .offset(x = trDpX - hitW * 0.5f, y = topDpY - hitH * 0.5f)
-                .size(width = hitW, height = hitH)
-                .pointerInput("position_rotate_claim", targetLayer.id) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        touchState?.claimedByHandle = true
-                        touchState?.suppressTapUntilAllUp = true
-                    }
-                }
-                .pointerInput("position_rotate", targetLayer.id, trX, topY) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        var started = false
-                        val startRel = mapHandleLocalToCanvasCenterRel(trX, topY, down.position)
-                        var lastAngle = atan2(startRel.y, startRel.x)
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                if (change == null || !change.pressed) break
-                                change.consume()
-                                val curRel = mapHandleLocalToCanvasCenterRel(trX, topY, change.position)
-                                if (!started) {
-                                    val movedScreenPx = hypot(
-                                        (curRel.x - startRel.x) * liveParentScale * liveCanvasZoom,
-                                        (curRel.y - startRel.y) * liveParentScale * liveCanvasZoom
-                                    )
-                                    if (movedScreenPx >= (viewConfiguration.touchSlop * 0.35f).coerceAtLeast(2f)) {
-                                        started = true
-                                        onBeginTransaction()
-                                        lastAngle = atan2(curRel.y, curRel.x)
-                                    }
-                                } else if (!liveRotLocked && hypot(curRel.x, curRel.y) > 4f) {
-                                    val newAngle = atan2(curRel.y, curRel.x)
-                                    var deltaRad = newAngle - lastAngle
-                                    while (deltaRad > PI.toFloat()) deltaRad -= (2f * PI.toFloat())
-                                    while (deltaRad < -PI.toFloat()) deltaRad += (2f * PI.toFloat())
-                                    val deltaDeg = Math.toDegrees(deltaRad.toDouble()).toFloat()
-                                    lastAngle = newAngle
-                                    if (abs(deltaDeg) > 0.01f) {
-                                        liveOnTransform(liveLayer.id, 0f, 0f, 1f, deltaDeg, 1f, 1f)
-                                    }
-                                }
-                            }
-                        } finally {
-                            if (started) onEndTransaction()
-                        }
-                    }
-                }
-                .testTag("position_corner_rotate"),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = 1f / sx
-                        scaleY = 1f / sy
-                    }
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(MinimalistRoyalBlue)
-                    .border(1.8.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.RotateRight,
-                    contentDescription = "Rotate Layer",
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-
-        // Bottom-Left Corner: Flip Horizontal
-        Box(
-            modifier = Modifier
-                .offset(x = tlDpX - hitW * 0.5f, y = botDpY - hitH * 0.5f)
-                .size(width = hitW, height = hitH)
-                .pointerInput("position_flip_claim", targetLayer.id) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        touchState?.claimedByHandle = true
-                        touchState?.suppressTapUntilAllUp = true
-                    }
-                }
-                .clickable { onFlipHorizontalLayer(liveLayer.id) }
-                .testTag("position_corner_flip"),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = 1f / sx
-                        scaleY = 1f / sy
-                    }
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(MinimalistRoyalBlue)
-                    .border(1.8.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Flip,
-                    contentDescription = "Flip Horizontal",
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-
-        // Bottom-Right Corner: Zoom Gesture
-        Box(
-            modifier = Modifier
-                .offset(x = trDpX - hitW * 0.5f, y = botDpY - hitH * 0.5f)
-                .size(width = hitW, height = hitH)
-                .pointerInput("position_zoom_claim", targetLayer.id) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        touchState?.claimedByHandle = true
-                        touchState?.suppressTapUntilAllUp = true
-                    }
-                }
-                .pointerInput("position_zoom", targetLayer.id, brX, botY) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        var started = false
-                        val startRel = mapHandleLocalToCanvasCenterRel(brX, botY, down.position)
-                        var lastDist = hypot(startRel.x, startRel.y)
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                if (change == null || !change.pressed) break
-                                change.consume()
-                                val curRel = mapHandleLocalToCanvasCenterRel(brX, botY, change.position)
-                                if (!started) {
-                                    val movedScreenPx = hypot(
-                                        (curRel.x - startRel.x) * liveParentScale * liveCanvasZoom,
-                                        (curRel.y - startRel.y) * liveParentScale * liveCanvasZoom
-                                    )
-                                    if (movedScreenPx >= (viewConfiguration.touchSlop * 0.35f).coerceAtLeast(2f)) {
-                                        started = true
-                                        onBeginTransaction()
-                                        lastDist = hypot(curRel.x, curRel.y)
-                                    }
-                                } else if (!liveZoomLocked) {
-                                    val newDist = hypot(curRel.x, curRel.y)
-                                    if (lastDist > 6f && newDist > 6f) {
-                                        val zoomFactor = (newDist / lastDist).coerceIn(0.6f, 1.8f)
-                                        lastDist = newDist
-                                        if (abs(zoomFactor - 1f) > 0.001f) {
-                                            liveOnTransform(liveLayer.id, 0f, 0f, zoomFactor, 0f, 1f, 1f)
-                                        }
-                                    }
-                                }
-                            }
-                        } finally {
-                            if (started) onEndTransaction()
-                        }
-                    }
-                }
-                .testTag("position_corner_zoom"),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        scaleX = 1f / sx
-                        scaleY = 1f / sy
-                    }
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(MinimalistRoyalBlue)
-                    .border(1.8.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ZoomOutMap,
-                    contentDescription = "Zoom Layer",
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-    }
 }
 
 private fun computeVisualSilhouetteLocalRect(
@@ -5453,8 +4990,10 @@ private suspend fun PointerInputScope.detectTwoStageLayerMoveZoomAndTap(
                 if (pressedCount > maxPointersObserved) {
                     maxPointersObserved = pressedCount
                 }
-                if (pressedCount >= 2 || (touchState?.maxSimultaneousPointers ?: 1) >= 2) {
+                if (pressedCount >= 2) {
                     wasMultiTouch = true
+                }
+                if (pressedCount >= 2 || (touchState?.maxSimultaneousPointers ?: 1) >= 2) {
                     exceededTapSlop = true
                     touchState?.suppressTapUntilAllUp = true
                     touchState?.lastTapLayerId = null

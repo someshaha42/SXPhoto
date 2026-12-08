@@ -24,8 +24,6 @@ data class ExtractedArchiveCandidate(
 
 data class UniversalArchiveExtractionOutcome(
     val fontCandidates: List<ExtractedArchiveCandidate> = emptyList(),
-    val modelExtractionRoot: File? = null,
-    val onnxFiles: List<File> = emptyList(),
     val skippedCount: Int = 0,
     val errorMessage: String? = null
 )
@@ -33,8 +31,8 @@ data class UniversalArchiveExtractionOutcome(
 /**
  * Security-hardened streaming archive extractor for the Universal Import System.
  * Supports strictly ZIP (.zip), RAR (.rar), and TAR (.tar), routing extracted
- * TTF/OTF fonts and ONNX models (+ companion weights) to dedicated temp folders
- * with ZIP-Slip protection, script exclusion, and available-storage checks.
+ * TTF fonts to a dedicated temp folder with ZIP-Slip protection, script exclusion,
+ * and available-storage checks.
  */
 class UniversalArchiveProcessor(private val context: Context) {
 
@@ -44,10 +42,6 @@ class UniversalArchiveProcessor(private val context: Context) {
         private const val STORAGE_SAFETY_HEADROOM_BYTES = 8L * 1024L * 1024L
 
         private val STRICT_FONT_EXTS = ImportableFileKind.STRICT_FONT_EXTENSIONS
-        private val COMPANION_WEIGHT_EXTENSIONS = setOf(
-            "data", "onnx_data", "bin", "weights", "safetensors", "pb", "ort"
-        )
-        private val SHARDED_DATA_REGEX = Regex(".*\\.(data|onnx_data|weights|bin)[._-]?\\d+$")
     }
 
     fun extractArchive(
@@ -62,10 +56,7 @@ class UniversalArchiveProcessor(private val context: Context) {
         }
 
         val fontsOutDir = File(tempWorkRoot, "fonts").apply { mkdirs() }
-        val modelsOutDir = File(tempWorkRoot, "models").apply { mkdirs() }
-
         val wantsFonts = importContext == UniversalImportContext.ALL || importContext == UniversalImportContext.FONTS_ONLY
-        val wantsModels = importContext == UniversalImportContext.ALL || importContext == UniversalImportContext.MODELS_ONLY
 
         val localFile = archiveItem.filePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
         val contentUri = archiveItem.contentUriString?.let { Uri.parse(it) }
@@ -94,12 +85,6 @@ class UniversalArchiveProcessor(private val context: Context) {
             return when {
                 ext in STRICT_FONT_EXTS && wantsFonts -> {
                     "font" to safeResolveChild(fontsOutDir, sanitized)
-                }
-                ext == "onnx" && wantsModels -> {
-                    "onnx" to safeResolveChild(modelsOutDir, sanitized)
-                }
-                isCompanionWeightFile(lower) && wantsModels -> {
-                    "weight" to safeResolveChild(modelsOutDir, sanitized)
                 }
                 else -> null
             }
@@ -159,7 +144,6 @@ class UniversalArchiveProcessor(private val context: Context) {
                         }
                         if (fallbackNeeded) {
                             fontsOutDir.deleteRecursively(); fontsOutDir.mkdirs()
-                            modelsOutDir.deleteRecursively(); modelsOutDir.mkdirs()
                             entryCount = 0
                             skippedCount = 0
                             val stagedZip = File(tempWorkRoot, "staged_${UUID.randomUUID()}.zip")
@@ -302,29 +286,14 @@ class UniversalArchiveProcessor(private val context: Context) {
             }
             .toList()
 
-        val extractedOnnx = modelsOutDir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) == "onnx" && it.length() > 16L }
-            .toList()
-
-        // Never return orphaned weight files when no .onnx model was extracted
-        if (extractedOnnx.isEmpty() && modelsOutDir.exists()) {
-            runCatching { modelsOutDir.deleteRecursively() }
-        }
-
-        val errorMsg = if (extractedFonts.isEmpty() && extractedOnnx.isEmpty()) {
-            when (importContext) {
-                UniversalImportContext.FONTS_ONLY -> "No .ttf fonts found inside ${archiveItem.displayName}."
-                UniversalImportContext.MODELS_ONLY -> "No .onnx models found inside ${archiveItem.displayName}."
-                UniversalImportContext.ALL -> "No supported .ttf fonts or .onnx models found inside ${archiveItem.displayName}."
-            }
+        val errorMsg = if (extractedFonts.isEmpty()) {
+            "No .ttf fonts found inside ${archiveItem.displayName}."
         } else {
             null
         }
 
         return UniversalArchiveExtractionOutcome(
             fontCandidates = extractedFonts,
-            modelExtractionRoot = if (extractedOnnx.isNotEmpty()) modelsOutDir else null,
-            onnxFiles = extractedOnnx,
             skippedCount = skippedCount,
             errorMessage = errorMsg
         )
@@ -380,13 +349,6 @@ class UniversalArchiveProcessor(private val context: Context) {
                 "Insufficient storage space to extract archive cleanly."
             )
         }
-    }
-
-    private fun isCompanionWeightFile(lowerName: String): Boolean {
-        if (lowerName.endsWith(".onnx.data") || lowerName.endsWith(".onnx_data")) return true
-        if (SHARDED_DATA_REGEX.matches(lowerName)) return true
-        val ext = lowerName.substringAfterLast('.', "")
-        return ext in COMPANION_WEIGHT_EXTENSIONS
     }
 
     private class InsufficientStorageException(message: String) : IllegalStateException(message)
