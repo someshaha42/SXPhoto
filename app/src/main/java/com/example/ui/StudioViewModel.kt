@@ -30,6 +30,8 @@ import com.example.bgremove.BgRemovalProgressState
 import com.example.bgremove.DynamicOnnxEngine
 import com.example.bgremove.MatteCompositor
 import com.example.bgremove.OnnxBackgroundRemover
+import com.example.bgremove.OnnxCompatibilityEngine
+import com.example.bgremove.OnnxCompatibilityReport
 import com.example.bgremove.OnnxModelMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -453,6 +455,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _bgRemovalProgress = MutableStateFlow<BgRemovalProgressState?>(null)
     val bgRemovalProgress: StateFlow<BgRemovalProgressState?> = _bgRemovalProgress.asStateFlow()
 
+    private val _compatibilityReports = MutableStateFlow<Map<String, OnnxCompatibilityReport>>(emptyMap())
+    val compatibilityReports: StateFlow<Map<String, OnnxCompatibilityReport>> = _compatibilityReports.asStateFlow()
+
+    private val _checkingCompatibilityModelId = MutableStateFlow<String?>(null)
+    val checkingCompatibilityModelId: StateFlow<String?> = _checkingCompatibilityModelId.asStateFlow()
+
     private var bgRemovalJob: Job? = null
 
     private val _universalImportState = MutableStateFlow(UniversalImportUiState())
@@ -548,6 +556,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             refreshSavedMedia()
             pruneDirectRunCacheDirs()
             loadSavedScanHistoryFromDisk()
+        }
+        viewModelScope.launch {
+            (backgroundRemover as? OnnxBackgroundRemover)?.compatibilityReports?.collect { reports ->
+                _compatibilityReports.value = reports
+            }
+        }
+        viewModelScope.launch {
+            bgModelRepository.models.collect { models ->
+                val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@collect
+                if (models.isEmpty()) return@collect
+                val (w, h) = selectedImageLayerDims()
+                withContext(Dispatchers.Default) {
+                    for (m in models) {
+                        runCatching { onnxRemover.evaluateStaticCompatibility(m, w, h) }
+                    }
+                }
+            }
         }
     }
 
@@ -4012,6 +4037,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelBgRemoval() {
+        (backgroundRemover as? OnnxBackgroundRemover)?.requestActiveTermination()
         bgRemovalJob?.cancel()
         bgRemovalJob = null
         _isRemovingBackground.value = false
@@ -4022,9 +4048,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectBgRemovalModel(modelId: String) {
+        if (_isRemovingBackground.value && _runningBgModelId.value != modelId) {
+            cancelBgRemoval()
+        }
         _selectedBgModelId.value = modelId
         viewModelScope.launch {
             settingsRepository.setSelectedBgRemovalModelId(modelId)
+            val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return@launch
+            val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@launch
+            val (w, h) = selectedImageLayerDims()
+            withContext(Dispatchers.Default) {
+                runCatching { onnxRemover.evaluateStaticCompatibility(model, w, h) }
+            }
         }
     }
 
@@ -4034,6 +4069,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             bgModelRepository.updateNormalization(modelId, next)
             _bgRemovalStatusText.value = "${current.displayName}: norm ${next.label}"
+            val updated = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return@launch
+            val onnxRemover = backgroundRemover as? OnnxBackgroundRemover ?: return@launch
+            val (w, h) = selectedImageLayerDims()
+            withContext(Dispatchers.Default) {
+                runCatching { onnxRemover.evaluateStaticCompatibility(updated, w, h) }
+            }
         }
     }
 
@@ -4041,6 +4082,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val removed = bgModelRepository.deleteImportedModel(modelId)
             if (removed) {
+                (backgroundRemover as? OnnxBackgroundRemover)?.removeReportForModel(modelId)
+                _compatibilityReports.value = _compatibilityReports.value - modelId
                 val remaining = bgModelRepository.models.value
                 if (_selectedBgModelId.value == modelId) {
                     _selectedBgModelId.value = remaining.firstOrNull()?.id
@@ -4049,6 +4092,76 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     _appliedBgModelId.value = null
                 }
                 _statusBanner.value = "Removed ONNX model"
+            }
+        }
+    }
+
+    private fun selectedImageLayerDims(): Pair<Int, Int> {
+        val doc = _document.value
+        val imgLayer = findLayerRecursive(doc.layers, doc.selectedLayerId) as? ImageLayer
+        val w = imgLayer?.originalWidth?.takeIf { it > 0 } ?: 1024
+        val h = imgLayer?.originalHeight?.takeIf { it > 0 } ?: 1024
+        return w to h
+    }
+
+    fun inspectModelCompatibility(modelId: String) {
+        val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return
+        val (w, h) = selectedImageLayerDims()
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.Default) {
+                val onnxRemover = backgroundRemover as? OnnxBackgroundRemover
+                if (onnxRemover != null) {
+                    onnxRemover.evaluateStaticCompatibility(model, w, h)
+                } else {
+                    OnnxCompatibilityEngine.evaluateStaticStages(
+                        context = context,
+                        model = model,
+                        sourceW = w,
+                        sourceH = h
+                    )
+                }
+            }
+            _compatibilityReports.value = _compatibilityReports.value + (model.id to report)
+        }
+    }
+
+    fun runFullCompatibilityCheckForModel(modelId: String) {
+        if (_checkingCompatibilityModelId.value != null || _isRemovingBackground.value) return
+        val model = bgModelRepository.models.value.firstOrNull { it.id == modelId } ?: return
+        val (w, h) = selectedImageLayerDims()
+        viewModelScope.launch {
+            _checkingCompatibilityModelId.value = modelId
+            try {
+                val report = withContext(Dispatchers.Default) {
+                    val onnxRemover = backgroundRemover as? OnnxBackgroundRemover
+                    if (onnxRemover != null) {
+                        onnxRemover.runFullPreExecutionCheck(model, w, h)
+                    } else {
+                        OnnxCompatibilityEngine.evaluateStaticStages(
+                            context = context,
+                            model = model,
+                            sourceW = w,
+                            sourceH = h
+                        )
+                    }
+                }
+                _compatibilityReports.value = _compatibilityReports.value + (model.id to report)
+                if (!report.memoryAssessment.hasSufficientMemory) {
+                    _bgRemovalStatusText.value = report.memoryAssessment.summaryMessage
+                    _statusBanner.value = report.memoryAssessment.summaryMessage
+                } else if (report.overallStatus == com.example.bgremove.CompatibilityStatus.FAILED ||
+                    report.overallStatus == com.example.bgremove.CompatibilityStatus.NOT_SUPPORTED
+                ) {
+                    _bgRemovalStatusText.value = report.readinessSummary
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = DynamicOnnxEngine.formatFriendlyOnnxError(t, model)
+                _bgRemovalStatusText.value = msg
+                _statusBanner.value = msg
+            } finally {
+                _checkingCompatibilityModelId.value = null
             }
         }
     }
@@ -5292,6 +5405,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val usedName = usedModel?.displayName ?: "ONNX"
                 _bgRemovalStatusText.value = "Active: $usedName"
                 _statusBanner.value = "Background removed (${meta.width}×${meta.height}) • $usedName"
+                (backgroundRemover as? OnnxBackgroundRemover)?.let { onnxRemover ->
+                    _compatibilityReports.value = onnxRemover.compatibilityReports.value
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {

@@ -168,6 +168,7 @@ import com.example.model.ImageLayer
 import com.example.model.TextAlignOption
 import com.example.model.TextLayer
 import com.example.ui.ExportCropSessionState
+import com.example.ui.components.CompatibilityReportDialog
 import com.example.ui.ExportFeedbackState
 import com.example.ui.EyedropperTarget
 import com.example.ui.StudioViewModel
@@ -271,6 +272,8 @@ fun EditorScreen(
     val isImportingBgModels by viewModel.isImportingBgModels.collectAsStateWithLifecycle()
     val lastBgQualityScore by viewModel.lastBgQualityScore.collectAsStateWithLifecycle()
     val bgRemovalProgress by viewModel.bgRemovalProgress.collectAsStateWithLifecycle()
+    val compatibilityReports by viewModel.compatibilityReports.collectAsStateWithLifecycle()
+    val checkingCompatibilityModelId by viewModel.checkingCompatibilityModelId.collectAsStateWithLifecycle()
     val drawState by viewModel.drawState.collectAsStateWithLifecycle()
     val activeDrawingLayerId by viewModel.activeDrawingLayerId.collectAsStateWithLifecycle()
     val activeDrawingBitmap by viewModel.activeDrawingBitmap.collectAsStateWithLifecycle()
@@ -284,6 +287,7 @@ fun EditorScreen(
 
     var showTopAddMenu by remember { mutableStateOf(false) }
     var inspectingSavedItem by remember { mutableStateOf<SavedMediaItem?>(null) }
+    var inspectingCompatModelId by remember { mutableStateOf<String?>(null) }
     var pendingHideTab by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val density = LocalDensity.current
@@ -309,6 +313,9 @@ fun EditorScreen(
             }
             isEditingFillMedia -> {
                 viewModel.setEditingFillMedia(false)
+            }
+            inspectingCompatModelId != null -> {
+                inspectingCompatModelId = null
             }
             inspectingSavedItem != null -> {
                 inspectingSavedItem = null
@@ -862,12 +869,17 @@ fun EditorScreen(
                                     statusText = bgRemovalStatusText,
                                     qualityScore = lastBgQualityScore,
                                     bgRemovalProgress = bgRemovalProgress,
+                                    compatibilityReports = compatibilityReports,
                                     onImportClick = onImportBgModelsClick,
                                     onProcessOrApplyClick = { viewModel.applyOrProcessSelectedBgModel() },
                                     onCancelClick = { viewModel.cancelBgRemoval() },
                                     onSelectModel = { viewModel.selectBgRemovalModel(it) },
                                     onCycleNormalization = { viewModel.cycleBgModelNormalization(it) },
                                     onDeleteModel = { viewModel.deleteImportedBgModel(it) },
+                                    onInspectCompatibility = { modelId ->
+                                        viewModel.inspectModelCompatibility(modelId)
+                                        inspectingCompatModelId = modelId
+                                    },
                                     onOpenEraserClick = { viewModel.openBgRemoveEraserWorkspace(density = density.density) },
                                     modifier = Modifier
                                         .weight(1f)
@@ -1663,6 +1675,18 @@ fun EditorScreen(
                         context.startActivity(Intent.createChooser(shareIntent, "Share"))
                     }
                 }
+            )
+        }
+
+        val compatReport = inspectingCompatModelId?.let { targetId ->
+            compatibilityReports[targetId]
+        }
+        if (compatReport != null) {
+            CompatibilityReportDialog(
+                report = compatReport,
+                isRunningCheck = checkingCompatibilityModelId == compatReport.modelId,
+                onRunFullCheck = { viewModel.runFullCompatibilityCheckForModel(compatReport.modelId) },
+                onDismiss = { inspectingCompatModelId = null }
             )
         }
 

@@ -5,20 +5,25 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.providers.NNAPIFlags
-import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 enum class ExecutionBackend(val label: String) {
@@ -56,10 +61,16 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
     private var cachedBackend: ExecutionBackend = ExecutionBackend.CPU
 
     @Volatile
+    private var activeRunOptions: OrtSession.RunOptions? = null
+
+    @Volatile
     var lastMetrics: BgInferenceMetrics? = null
         private set
 
-    // Maps model benchmark key ("fileName:sizeBytes") -> observed inferenceMs per backend
+    private val _compatibilityReports = MutableStateFlow<Map<String, OnnxCompatibilityReport>>(emptyMap())
+    val compatibilityReports: StateFlow<Map<String, OnnxCompatibilityReport>> = _compatibilityReports.asStateFlow()
+
+    private val verifiedReportCache = ConcurrentHashMap<String, OnnxCompatibilityReport>()
     private val backendTimings = ConcurrentHashMap<String, ConcurrentHashMap<ExecutionBackend, Long>>()
     private val incompatibleBackends = ConcurrentHashMap<String, MutableSet<ExecutionBackend>>()
 
@@ -70,6 +81,69 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         return cachedSession != null && cachedModelKey == key
     }
 
+    fun getCompatibilityReport(model: OnnxModelMetadata): OnnxCompatibilityReport {
+        _compatibilityReports.value[model.id]?.let { existing ->
+            val currentSig = OnnxCompatibilityEngine.buildVerificationSignature(model)
+            if (existing.verificationSignature == currentSig) {
+                return existing
+            }
+        }
+        return evaluateStaticCompatibility(model)
+    }
+
+    fun evaluateStaticCompatibility(
+        model: OnnxModelMetadata,
+        sourceWidth: Int = 1024,
+        sourceHeight: Int = 1024
+    ): OnnxCompatibilityReport {
+        val sig = OnnxCompatibilityEngine.buildVerificationSignature(model)
+        val benchKey = modelBenchKey(model)
+        val report = OnnxCompatibilityEngine.evaluateStaticStages(
+            context = context,
+            model = model,
+            availableProviders = safeAvailableProviders(),
+            incompatibleBackends = incompatibleBackends[benchKey]?.toSet().orEmpty(),
+            cachedLatencies = backendTimings[benchKey]?.toMap().orEmpty(),
+            sourceW = sourceWidth,
+            sourceH = sourceHeight
+        )
+        val cachedVerified = verifiedReportCache[sig]
+        val finalReport = if (cachedVerified != null && cachedVerified.verificationSignature == sig) {
+            cachedVerified.copy(
+                memoryAssessment = report.memoryAssessment,
+                lastStageTimings = cachedVerified.lastStageTimings ?: report.lastStageTimings
+            )
+        } else {
+            report
+        }
+        publishReport(finalReport)
+        return finalReport
+    }
+
+    fun removeReportForModel(modelId: String) {
+        val updated = _compatibilityReports.value.toMutableMap()
+        updated.remove(modelId)
+        _compatibilityReports.value = updated
+        verifiedReportCache.entries.removeIf { it.value.modelId == modelId }
+    }
+
+    suspend fun runFullPreExecutionCheck(
+        model: OnnxModelMetadata,
+        sourceWidth: Int = 1024,
+        sourceHeight: Int = 1024
+    ): OnnxCompatibilityReport = sessionMutex.withLock {
+        withContext(Dispatchers.Default) {
+            coroutineContext.ensureActive()
+            runPreExecutionValidationLocked(
+                scope = this,
+                model = model,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                forceReprobe = true
+            ).first
+        }
+    }
+
     suspend fun preloadDirectSession(model: OnnxModelMetadata): Long = sessionMutex.withLock {
         withContext(Dispatchers.Default) {
             coroutineContext.ensureActive()
@@ -77,9 +151,14 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             if (!modelFile.exists() || !modelFile.isFile || !modelFile.canRead()) {
                 error("Not available in device")
             }
-            val validation = DynamicOnnxEngine.validateModelBeforeSession(modelFile, model)
-            if (!validation.isValid) {
-                error(validation.errorMessage ?: "Invalid ONNX model '${model.displayName}'.")
+            val staticReport = evaluateStaticCompatibility(model)
+            if (!staticReport.memoryAssessment.hasSufficientMemory) {
+                error(staticReport.memoryAssessment.summaryMessage)
+            }
+            if (staticReport.overallStatus == CompatibilityStatus.FAILED ||
+                staticReport.overallStatus == CompatibilityStatus.NOT_SUPPORTED
+            ) {
+                error(staticReport.readinessSummary)
             }
             val footprintBytes = maxOf(
                 model.totalSizeBytes,
@@ -108,7 +187,12 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         return timings.minByOrNull { it.value }?.key?.label
     }
 
+    fun requestActiveTermination() {
+        runCatching { activeRunOptions?.setTerminate(true) }
+    }
+
     fun clearSessionAndBuffers() {
+        requestActiveTermination()
         cachedSession?.let { runCatching { it.close() } }
         cachedSession = null
         cachedModelKey = null
@@ -116,36 +200,12 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
     }
 
     internal fun assessDeviceMemory(): DeviceMemoryAssessment {
-        val runtime = Runtime.getRuntime()
-        val maxHeap = runtime.maxMemory().coerceAtLeast(1L)
-        val usedHeap = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
-        val jvmFree = (maxHeap - usedHeap).coerceAtLeast(0L)
-
-        var availBytes = jvmFree * 2L
-        var totalBytes = maxHeap * 2L
-        var lowMem = false
-
-        val am = runCatching {
-            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        }.getOrNull()
-        if (am != null) {
-            val info = ActivityManager.MemoryInfo()
-            runCatching { am.getMemoryInfo(info) }.onSuccess {
-                if (info.availMem > 0L) availBytes = info.availMem
-                if (info.totalMem > 0L) totalBytes = info.totalMem
-                lowMem = info.lowMemory
-            }
-        }
-
-        // Supplement with /proc/meminfo MemAvailable on Linux/Android when ActivityManager reports 0
-        if (availBytes <= 0L) {
-            readProcMemAvailableBytes()?.let { availBytes = it }
-        }
+        val snap = OnnxMemoryAndMonitor.captureDeviceMemory(context)
         return DeviceMemoryAssessment(
-            availableBytes = availBytes.coerceAtLeast(64L * 1024L * 1024L),
-            totalBytes = totalBytes.coerceAtLeast(256L * 1024L * 1024L),
-            isLowMemory = lowMem,
-            jvmFreeHeapBytes = jvmFree
+            availableBytes = snap.availableSystemRamBytes,
+            totalBytes = snap.totalSystemRamBytes,
+            isLowMemory = snap.isLowMemory,
+            jvmFreeHeapBytes = snap.appFreeHeapBytes
         )
     }
 
@@ -155,14 +215,14 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
     ): Long {
         val safeFootprint = footprintBytes.coerceAtLeast(1024L * 1024L)
         val multiplier = when (optLevel) {
-            OrtSession.SessionOptions.OptLevel.NO_OPT -> 1.30
-            OrtSession.SessionOptions.OptLevel.BASIC_OPT -> 1.60
-            else -> 1.90
+            OrtSession.SessionOptions.OptLevel.NO_OPT -> 1.25
+            OrtSession.SessionOptions.OptLevel.BASIC_OPT -> 1.50
+            else -> 1.75
         }
         val workspaceBytes = when (optLevel) {
-            OrtSession.SessionOptions.OptLevel.NO_OPT -> 40L * 1024L * 1024L
-            OrtSession.SessionOptions.OptLevel.BASIC_OPT -> 56L * 1024L * 1024L
-            else -> 72L * 1024L * 1024L
+            OrtSession.SessionOptions.OptLevel.NO_OPT -> 32L * 1024L * 1024L
+            OrtSession.SessionOptions.OptLevel.BASIC_OPT -> 48L * 1024L * 1024L
+            else -> 64L * 1024L * 1024L
         }
         return (safeFootprint * multiplier).toLong() + workspaceBytes
     }
@@ -175,10 +235,259 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         availableProviders: Set<OrtProvider>,
         mem: DeviceMemoryAssessment
     ): List<ExecutionBackend> {
-        // Use standard ONNX Runtime CPU Execution Provider with ARM64 MLAS kernels.
-        // NNAPI and XNNPACK delegation can trigger unrecoverable native crashes or graph-partition
-        // slowdowns on diverse user-imported models (BiRefNet, RMBG, ISNet, dynamic shapes).
-        return listOf(ExecutionBackend.CPU)
+        val benchKey = modelBenchKey(model)
+        val blocked = incompatibleBackends[benchKey]?.toSet().orEmpty()
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
+        val snap = OnnxMemoryAndMonitor.captureDeviceMemory(context)
+        val memEval = OnnxMemoryAndMonitor.assessModelMemoryCompatibility(
+            snapshot = snap,
+            model = model,
+            adapter = adapter,
+            targetW = model.inputWidth.takeIf { it > 0 } ?: adapter.defaultWidth,
+            targetH = model.inputHeight.takeIf { it > 0 } ?: adapter.defaultHeight,
+            optLevel = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, mem.isLowMemory)
+        )
+        val enrichedModel = if (model.operatorTypes.isEmpty() && operatorTypes.isNotEmpty()) {
+            model.copy(operatorTypes = operatorTypes.toList(), opsetVersion = opsetVersion)
+        } else {
+            model
+        }
+        val opEval = OnnxModelAdapterRegistry.analyzeOperators(enrichedModel)
+        val epEval = OnnxModelAdapterRegistry.evaluateExecutionProviders(
+            model = enrichedModel,
+            opAssessment = opEval,
+            mem = memEval,
+            availableProviders = availableProviders,
+            incompatibleForModel = blocked,
+            cachedLatencies = backendTimings[benchKey]?.toMap().orEmpty()
+        )
+        val mapped = epEval.evaluatedProviders.mapNotNull { label ->
+            ExecutionBackend.entries.firstOrNull { it.label == label }
+        }.distinct()
+        return if (mapped.isNotEmpty()) mapped else listOf(ExecutionBackend.CPU)
+    }
+
+    private suspend fun runPreExecutionValidationLocked(
+        scope: CoroutineScope,
+        model: OnnxModelMetadata,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        forceReprobe: Boolean
+    ): Pair<OnnxCompatibilityReport, ExecutionBackend> {
+        val sig = OnnxCompatibilityEngine.buildVerificationSignature(model)
+        val benchKey = modelBenchKey(model)
+        val staticReport = OnnxCompatibilityEngine.evaluateStaticStages(
+            context = context,
+            model = model,
+            availableProviders = safeAvailableProviders(),
+            incompatibleBackends = incompatibleBackends[benchKey]?.toSet().orEmpty(),
+            cachedLatencies = backendTimings[benchKey]?.toMap().orEmpty(),
+            sourceW = sourceWidth,
+            sourceH = sourceHeight
+        )
+        if (staticReport.overallStatus.isBlocking) {
+            publishReport(staticReport)
+            return staticReport to ExecutionBackend.CPU
+        }
+
+        if (!forceReprobe) {
+            val cached = verifiedReportCache[sig]
+            if (cached != null && cached.isFullPreRunVerified && !cached.overallStatus.isBlocking) {
+                val chosenBackend = ExecutionBackend.entries
+                    .firstOrNull { it.label == cached.executionProviderAssessment.selectedProvider }
+                    ?: ExecutionBackend.CPU
+                return cached to chosenBackend
+            }
+        }
+
+        val env = try {
+            OrtEnvironment.getEnvironment()
+        } catch (_: LinkageError) {
+            // Host JVM unit tests without native ORT binary return static readiness safely
+            publishReport(staticReport)
+            return staticReport to ExecutionBackend.CPU
+        }
+
+        val modelFile = File(model.filePath)
+        val footprintBytes = maxOf(
+            model.totalSizeBytes,
+            modelFile.length() + DynamicOnnxEngine.computeExternalDataSizeBytes(modelFile)
+        )
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
+        val targetW = model.inputWidth.takeIf { it > 0 } ?: adapter.defaultWidth
+        val targetH = model.inputHeight.takeIf { it > 0 } ?: adapter.defaultHeight
+        val timeouts = OnnxMemoryAndMonitor.computeAdaptiveTimeoutsMs(model, adapter, targetW, targetH)
+
+        val candidates = selectCandidateBackends(
+            model = model,
+            footprintBytes = footprintBytes,
+            operatorTypes = model.operatorTypes.toSet(),
+            opsetVersion = model.opsetVersion,
+            availableProviders = safeAvailableProviders(),
+            mem = assessDeviceMemory()
+        )
+
+        var chosenBackend: ExecutionBackend? = null
+        var bestLatencyMs = Long.MAX_VALUE
+        var bestProbeOutcome: OnnxSpatialAndIoProcessor.DummyProbeOutcome? = null
+        var lastInitFailure: OnnxSpatialAndIoProcessor.DummyProbeOutcome? = null
+
+        val probeCandidates = if (forceReprobe || backendTimings[benchKey].isNullOrEmpty()) {
+            candidates
+        } else {
+            listOf(candidates.first())
+        }
+
+        for (candidate in probeCandidates) {
+            coroutineContext.ensureActive()
+            val abortReason = AtomicReference<String?>(null)
+            val runOptions = OrtSession.RunOptions()
+            val runOptionsLock = Any()
+            var runOptionsClosed = false
+            activeRunOptions = runOptions
+            val watchdog = OnnxMemoryAndMonitor.startRuntimeWatchdog(
+                scope = scope,
+                context = context,
+                phaseLabel = "Pre-Run Probe (${candidate.label})",
+                timeoutMs = timeouts.initTimeoutMs + timeouts.dummyCheckTimeoutMs
+            ) { reason ->
+                abortReason.compareAndSet(null, reason)
+                synchronized(runOptionsLock) {
+                    if (!runOptionsClosed) runCatching { runOptions.setTerminate(true) }
+                }
+            }
+            val cancelReg = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    synchronized(runOptionsLock) {
+                        if (!runOptionsClosed) runCatching { runOptions.setTerminate(true) }
+                    }
+                }
+            }
+
+            try {
+                val (session, _) = getOrCreateSessionForBackend(
+                    env = env,
+                    modelFile = modelFile,
+                    model = model,
+                    backend = candidate,
+                    footprintBytes = footprintBytes,
+                    mem = assessDeviceMemory()
+                )
+                val probe = OnnxSpatialAndIoProcessor.runControlledDummyInferenceTest(
+                    env = env,
+                    session = session,
+                    model = model,
+                    targetW = targetW,
+                    targetH = targetH,
+                    runOptions = runOptions
+                )
+                abortReason.get()?.let { msg ->
+                    throw IllegalStateException(msg)
+                }
+
+                if (probe.dummyStatus != CompatibilityStatus.FAILED) {
+                    val map = backendTimings.getOrPut(benchKey) { ConcurrentHashMap() }
+                    map[candidate] = probe.dummyElapsedMs
+                    if (probe.dummyElapsedMs < bestLatencyMs) {
+                        bestLatencyMs = probe.dummyElapsedMs
+                        chosenBackend = candidate
+                        bestProbeOutcome = probe
+                    }
+                } else {
+                    if (candidate != ExecutionBackend.CPU) {
+                        incompatibleBackends
+                            .getOrPut(benchKey) { java.util.Collections.synchronizedSet(mutableSetOf()) }
+                            .add(candidate)
+                        clearSessionAndBuffers()
+                    }
+                    lastInitFailure = probe
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val reason = abortReason.get() ?: (t.message ?: "Initialization failed on ${candidate.label}.")
+                if (candidate != ExecutionBackend.CPU) {
+                    incompatibleBackends
+                        .getOrPut(benchKey) { java.util.Collections.synchronizedSet(mutableSetOf()) }
+                        .add(candidate)
+                    clearSessionAndBuffers()
+                }
+                val isRamFail = reason.contains("INSUFFICIENT_RAM", ignoreCase = true) ||
+                    t is OutOfMemoryError || t.cause is OutOfMemoryError
+                lastInitFailure = OnnxSpatialAndIoProcessor.DummyProbeOutcome(
+                    initStatus = if (isRamFail) CompatibilityStatus.INSUFFICIENT_RAM else CompatibilityStatus.FAILED,
+                    initDetail = reason,
+                    dummyStatus = if (isRamFail) CompatibilityStatus.INSUFFICIENT_RAM else CompatibilityStatus.FAILED,
+                    dummyDetail = "Aborted before execution.",
+                    outputStatus = CompatibilityStatus.UNKNOWN,
+                    outputDetail = "Not run.",
+                    dummyElapsedMs = 0L
+                )
+                if (isRamFail) {
+                    clearSessionAndBuffers()
+                    break
+                }
+            } finally {
+                watchdog.cancel()
+                cancelReg?.dispose()
+                if (activeRunOptions === runOptions) activeRunOptions = null
+                synchronized(runOptionsLock) {
+                    runOptionsClosed = true
+                    runCatching { runOptions.close() }
+                }
+            }
+        }
+
+        // Ensure cachedSession holds the fastest stable backend session
+        val winner = chosenBackend ?: ExecutionBackend.CPU
+        if (chosenBackend != null && cachedBackend != winner && File(model.filePath).exists()) {
+            runCatching {
+                getOrCreateSessionForBackend(
+                    env = env,
+                    modelFile = modelFile,
+                    model = model,
+                    backend = winner,
+                    footprintBytes = footprintBytes,
+                    mem = assessDeviceMemory()
+                )
+            }
+        }
+
+        val postSnap = OnnxMemoryAndMonitor.captureDeviceMemory(context)
+        val postMem = OnnxMemoryAndMonitor.assessModelMemoryCompatibility(
+            snapshot = postSnap,
+            model = model,
+            adapter = adapter,
+            targetW = targetW,
+            targetH = targetH,
+            optLevel = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, postSnap.isLowMemory)
+        )
+        val updatedEp = OnnxModelAdapterRegistry.evaluateExecutionProviders(
+            model = model,
+            opAssessment = staticReport.operatorAssessment,
+            mem = postMem,
+            availableProviders = safeAvailableProviders(),
+            incompatibleForModel = incompatibleBackends[benchKey]?.toSet().orEmpty(),
+            cachedLatencies = backendTimings[benchKey]?.toMap().orEmpty()
+        )
+        val finalProbe = bestProbeOutcome ?: lastInitFailure ?: OnnxSpatialAndIoProcessor.DummyProbeOutcome(
+            initStatus = CompatibilityStatus.FAILED,
+            initDetail = "Failed to initialize session across providers.",
+            dummyStatus = CompatibilityStatus.FAILED,
+            dummyDetail = "Dummy check did not succeed.",
+            outputStatus = CompatibilityStatus.UNKNOWN,
+            outputDetail = "No validated output.",
+            dummyElapsedMs = 0L
+        )
+        val finalized = OnnxCompatibilityEngine.finalizeReportWithActiveStages(
+            baseReport = staticReport,
+            epAssessment = updatedEp,
+            probeOutcome = finalProbe,
+            postMemAssessment = postMem
+        )
+        verifiedReportCache[sig] = finalized
+        publishReport(finalized)
+        return finalized to winner
     }
 
     private fun getOrCreateSessionForBackend(
@@ -195,35 +504,35 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             return existing to 0L
         }
 
-        // Release any previous session & pooled scratch buffers before allocating a new graph
+        // Release any previous session & pooled scratch buffers cleanly BEFORE allocating a new graph
         cachedSession?.let { runCatching { it.close() } }
         cachedSession = null
         cachedModelKey = null
         DynamicOnnxEngine.clearReusableBuffers()
 
-        val postClearMem = if (mem.isLowMemory) assessDeviceMemory() else mem
-        val optLevel = chooseOptLevel(footprintBytes, postClearMem)
-        val estimatedReq = estimateRequiredRuntimeMemoryBytes(footprintBytes, optLevel)
-        if (footprintBytes >= 96L * 1024L * 1024L && postClearMem.availableBytes < estimatedReq) {
-            // Try with NO_OPT & strict low-memory streaming first before rejecting
-            val minReq = estimateRequiredRuntimeMemoryBytes(footprintBytes, OrtSession.SessionOptions.OptLevel.NO_OPT)
-            if (postClearMem.availableBytes < (minReq * 0.80).toLong()) {
-                val availMb = (postClearMem.availableBytes / (1024L * 1024L)).coerceAtLeast(1L)
-                val reqMb = (minReq / (1024L * 1024L)).coerceAtLeast(1L)
-                throw IllegalStateException(
-                    "Not enough free RAM on this device to load '${model.displayName}' (${model.formattedSize}): ${availMb} MB free, ~${reqMb} MB required."
-                )
-            }
+        val snap = OnnxMemoryAndMonitor.captureDeviceMemory(context)
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
+        val optLevel = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, snap.isLowMemory)
+        val memCheck = OnnxMemoryAndMonitor.assessModelMemoryCompatibility(
+            snapshot = snap,
+            model = model,
+            adapter = adapter,
+            targetW = model.inputWidth.takeIf { it > 0 } ?: adapter.defaultWidth,
+            targetH = model.inputHeight.takeIf { it > 0 } ?: adapter.defaultHeight,
+            optLevel = optLevel
+        )
+        if (!memCheck.hasSufficientMemory) {
+            throw IllegalStateException(memCheck.summaryMessage)
         }
 
         val t0 = System.currentTimeMillis()
         val session = try {
-            createMemorySafeSession(env, modelFile, backend, footprintBytes, postClearMem)
+            createMemorySafeSession(env, modelFile, backend, footprintBytes, mem)
         } catch (t: Throwable) {
             runCatching { System.gc() }
             if (t is OutOfMemoryError || t.cause is OutOfMemoryError) {
                 throw IllegalStateException(
-                    "Not enough free RAM on this device to load '${model.displayName}' (${model.formattedSize}).",
+                    "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Out of memory loading '${model.displayName}' (${model.formattedSize}).",
                     t
                 )
             }
@@ -236,18 +545,6 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         return session to coldLoadMs
     }
 
-    private fun chooseOptLevel(
-        footprintBytes: Long,
-        mem: DeviceMemoryAssessment
-    ): OrtSession.SessionOptions.OptLevel {
-        return when {
-            footprintBytes >= 768L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.NO_OPT
-            mem.isLowMemory -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
-            footprintBytes >= 256L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
-            else -> OrtSession.SessionOptions.OptLevel.ALL_OPT
-        }
-    }
-
     private fun createMemorySafeSession(
         env: OrtEnvironment,
         modelFile: File,
@@ -258,7 +555,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         val isHuge = footprintBytes >= 768L * 1024L * 1024L
         val tightRam = mem.isLowMemory
         val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val initialOpt = chooseOptLevel(footprintBytes, mem)
+        val initialOpt = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, tightRam)
 
         fun openWithOpt(optLevel: OrtSession.SessionOptions.OptLevel, lowMem: Boolean): OrtSession {
             val threadBudget = when {
@@ -276,8 +573,6 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                     runCatching { setCPUArenaAllocator(false) }
                     runCatching { addConfigEntry("session.disable_prepacking", "1") }
                 } else {
-                    // Keep Arena Allocator, Memory Pattern Optimization, and prepacking active so
-                    // Conv/MatMul layers run at full native speed instead of malloc/free per tensor.
                     runCatching { setMemoryPatternOptimization(true) }
                     runCatching { setCPUArenaAllocator(true) }
                 }
@@ -317,7 +612,6 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             if (initialOpt == OrtSession.SessionOptions.OptLevel.NO_OPT) {
                 throw primary
             }
-            // Retry CPU with NO_OPT & conservative memory flags for graphs whose custom/fused ops fail graph optimization
             openWithOpt(OrtSession.SessionOptions.OptLevel.NO_OPT, lowMem = true)
         }
     }
@@ -343,8 +637,14 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         }
         coroutineContext.ensureActive()
 
-        val heapBefore = usedHeapBytes()
-        val (runOutcome, coldLoadMs, activeBackend) = runSinglePassMatte(sourceBitmap, model, onColdLoadMeasured)
+        val tTotal0 = System.currentTimeMillis()
+        val snapBefore = OnnxMemoryAndMonitor.captureDeviceMemory(context)
+        val (runOutcome, coldLoadMs, activeBackend, epInitMs) = runSinglePassMatte(
+            scope = this,
+            bitmap = sourceBitmap,
+            model = model,
+            onColdLoadMeasured = onColdLoadMeasured
+        )
         coroutineContext.ensureActive()
 
         val rawMatte = runOutcome.matte
@@ -374,21 +674,46 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         }
         val quality = DynamicOnnxEngine.computeMatteQualityScore(finalMatte.alpha, finalMatte.width, finalMatte.height)
         val refineMs = (System.currentTimeMillis() - tRefine0).coerceAtLeast(1L)
-        val heapAfter = usedHeapBytes()
+        val totalMs = (System.currentTimeMillis() - tTotal0).coerceAtLeast(1L)
+        val snapAfter = OnnxMemoryAndMonitor.captureDeviceMemory(context)
 
         val metrics = BgInferenceMetrics(
             coldLoadMs = coldLoadMs,
+            epInitMs = epInitMs,
+            preprocessMs = runOutcome.preprocessMs,
             inferenceMs = runOutcome.inferenceMs,
             postProcessMs = runOutcome.postProcessMs + refineMs,
-            peakHeapDeltaBytes = (heapAfter - heapBefore).coerceAtLeast(0L),
+            totalMs = totalMs,
+            peakHeapDeltaBytes = (snapAfter.appUsedHeapBytes - snapBefore.appUsedHeapBytes).coerceAtLeast(0L),
+            peakSysMemDeltaBytes = (snapBefore.availableSystemRamBytes - snapAfter.availableSystemRamBytes).coerceAtLeast(0L),
             executionProvider = activeBackend.label,
             usedWidth = runOutcome.usedWidth,
             usedHeight = runOutcome.usedHeight,
             layout = runOutcome.inputLayout,
             dtype = runOutcome.inputDtype,
-            qualityScore = quality
+            qualityScore = quality,
+            adaptationStrategy = runOutcome.adaptationStrategy
         )
         lastMetrics = metrics
+
+        // Update compatibility report with latest real execution stage timings
+        _compatibilityReports.value[model.id]?.let { existing ->
+            publishReport(
+                existing.copy(
+                    lastStageTimings = StageTimingsSnapshot(
+                        modelLoadMs = coldLoadMs,
+                        runtimeInitMs = epInitMs,
+                        preprocessingMs = runOutcome.preprocessMs,
+                        inferenceMs = runOutcome.inferenceMs,
+                        postprocessingMs = runOutcome.postProcessMs + refineMs,
+                        dummyCheckMs = existing.lastStageTimings?.dummyCheckMs ?: 0L,
+                        totalMs = totalMs
+                    ),
+                    adaptationStrategy = runOutcome.adaptationStrategy,
+                    outputSpecs = runOutcome.outputSpecs.ifEmpty { existing.outputSpecs }
+                )
+            )
+        }
 
         BgRemovalExecutionResult(
             matte = finalMatte,
@@ -399,11 +724,19 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         )
     }
 
+    private data class SinglePassBundle(
+        val outcome: DynamicOnnxEngine.SegmentationRunOutcome,
+        val coldLoadMs: Long,
+        val backend: ExecutionBackend,
+        val epInitMs: Long
+    )
+
     private suspend fun runSinglePassMatte(
+        scope: CoroutineScope,
         bitmap: Bitmap,
         model: OnnxModelMetadata,
         onColdLoadMeasured: ((Long) -> Unit)? = null
-    ): Triple<DynamicOnnxEngine.SegmentationRunOutcome, Long, ExecutionBackend> = sessionMutex.withLock {
+    ): SinglePassBundle = sessionMutex.withLock {
         coroutineContext.ensureActive()
 
         val modelFile = File(model.filePath)
@@ -412,15 +745,26 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             error(validation.errorMessage ?: "Invalid ONNX model '${model.displayName}'.")
         }
 
+        // Pre-run Phase B verification (runs dummy-input test before full inference if not yet verified)
+        val (verifiedReport, preferredBackend) = runPreExecutionValidationLocked(
+            scope = scope,
+            model = model,
+            sourceWidth = bitmap.width,
+            sourceHeight = bitmap.height,
+            forceReprobe = false
+        )
+        if (verifiedReport.overallStatus.isBlocking) {
+            throw IllegalStateException(verifiedReport.readinessSummary)
+        }
+
         val footprintBytes = maxOf(
             model.totalSizeBytes,
             modelFile.length() + DynamicOnnxEngine.computeExternalDataSizeBytes(modelFile)
         )
         val mem = assessDeviceMemory()
-        val availableProviders = runCatching { OrtEnvironment.getAvailableProviders() }
-            .getOrElse { EnumSet.of(OrtProvider.CPU) }
+        val availableProviders = safeAvailableProviders()
 
-        val candidates = selectCandidateBackends(
+        val baseCandidates = selectCandidateBackends(
             model = model,
             footprintBytes = footprintBytes,
             operatorTypes = validation.operatorTypes.ifEmpty { model.operatorTypes.toSet() },
@@ -428,6 +772,12 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             availableProviders = availableProviders,
             mem = mem
         )
+        val candidates = (listOf(preferredBackend) + baseCandidates).distinct()
+
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
+        val targetW = model.inputWidth.takeIf { it > 0 } ?: adapter.defaultWidth
+        val targetH = model.inputHeight.takeIf { it > 0 } ?: adapter.defaultHeight
+        val timeouts = OnnxMemoryAndMonitor.computeAdaptiveTimeoutsMs(model, adapter, targetW, targetH)
 
         val env = OrtEnvironment.getEnvironment()
         var lastError: Throwable? = null
@@ -437,6 +787,20 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
             val runOptions = OrtSession.RunOptions()
             val runOptionsLock = Any()
             var runOptionsClosed = false
+            val abortReason = AtomicReference<String?>(null)
+            activeRunOptions = runOptions
+
+            val watchdog = OnnxMemoryAndMonitor.startRuntimeWatchdog(
+                scope = scope,
+                context = context,
+                phaseLabel = "Inference (${backend.label})",
+                timeoutMs = timeouts.inferenceTimeoutMs
+            ) { reason ->
+                abortReason.compareAndSet(null, reason)
+                synchronized(runOptionsLock) {
+                    if (!runOptionsClosed) runCatching { runOptions.setTerminate(true) }
+                }
+            }
             val cancelRegistration = coroutineContext[Job]?.invokeOnCompletion { cause ->
                 if (cause != null) {
                     synchronized(runOptionsLock) {
@@ -447,6 +811,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 }
             }
             try {
+                val tInit0 = System.currentTimeMillis()
                 val (session, coldLoadMs) = getOrCreateSessionForBackend(
                     env = env,
                     modelFile = modelFile,
@@ -455,6 +820,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                     footprintBytes = footprintBytes,
                     mem = assessDeviceMemory()
                 )
+                val epInitMs = (System.currentTimeMillis() - tInit0).coerceAtLeast(0L)
                 onColdLoadMeasured?.invoke(coldLoadMs)
 
                 val outcome = DynamicOnnxEngine.runSegmentationModelWithRecovery(
@@ -465,21 +831,32 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                     runOptions = runOptions,
                     availableMemoryBytes = assessDeviceMemory().availableBytes
                 )
-                // Record inference latency for progressive adaptive provider ranking
+                abortReason.get()?.let { msg -> throw IllegalStateException(msg) }
+
                 val map = backendTimings.getOrPut(modelBenchKey(model)) { ConcurrentHashMap() }
                 val prev = map[backend]
                 map[backend] = if (prev != null && prev > 0L) (prev + outcome.inferenceMs) / 2L else outcome.inferenceMs
 
-                return@withLock Triple(outcome, coldLoadMs, backend)
+                return@withLock SinglePassBundle(
+                    outcome = outcome,
+                    coldLoadMs = coldLoadMs,
+                    backend = backend,
+                    epInitMs = epInitMs
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                val watchdogMsg = abortReason.get()
+                if (watchdogMsg != null) {
+                    clearSessionAndBuffers()
+                    throw IllegalStateException(watchdogMsg, t)
+                }
                 lastError = t
                 if (t is OutOfMemoryError || t.cause is OutOfMemoryError) {
                     clearSessionAndBuffers()
                     runCatching { System.gc() }
                     throw IllegalStateException(
-                        "Ran out of memory while running '${model.displayName}' (${model.formattedSize}).",
+                        "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Ran out of memory while running '${model.displayName}' (${model.formattedSize}).",
                         t
                     )
                 }
@@ -493,7 +870,9 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 }
                 throw t
             } finally {
+                watchdog.cancel()
                 cancelRegistration?.dispose()
+                if (activeRunOptions === runOptions) activeRunOptions = null
                 synchronized(runOptionsLock) {
                     runOptionsClosed = true
                     runCatching { runOptions.close() }
@@ -527,11 +906,25 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             error("Offline ONNX background removal requires Android 7.0 (API 24) or higher.")
         }
-        runSinglePassMatte(sourceBitmap, model).first.matte
+        runSinglePassMatte(this, sourceBitmap, model).outcome.matte
     }
 
     fun close() {
         clearSessionAndBuffers()
+    }
+
+    private fun publishReport(report: OnnxCompatibilityReport) {
+        val next = _compatibilityReports.value.toMutableMap()
+        next[report.modelId] = report
+        _compatibilityReports.value = next
+    }
+
+    private fun safeAvailableProviders(): Set<OrtProvider> {
+        return try {
+            OrtEnvironment.getAvailableProviders()
+        } catch (_: Throwable) {
+            EnumSet.of(OrtProvider.CPU)
+        }
     }
 
     private fun sessionCacheKey(file: File, backend: ExecutionBackend): String {
@@ -541,42 +934,4 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
     private fun modelBenchKey(model: OnnxModelMetadata): String {
         return "${model.fileName}:${model.totalSizeBytes}"
     }
-
-    private fun usedHeapBytes(): Long {
-        val r = Runtime.getRuntime()
-        return (r.totalMemory() - r.freeMemory()).coerceAtLeast(0L)
-    }
-
-    private fun readProcMemAvailableBytes(): Long? {
-        return runCatching {
-            val f = File("/proc/meminfo")
-            if (!f.exists() || !f.canRead()) return@runCatching null
-            f.useLines { lines ->
-                for (line in lines) {
-                    if (line.startsWith("MemAvailable:")) {
-                        val kb = line.substringAfter(":").trim().substringBefore(" ").toLongOrNull()
-                        if (kb != null && kb > 0L) return@useLines kb * 1024L
-                    }
-                }
-                null
-            }
-        }.getOrNull()
-    }
-
-    companion object {
-        private val NNAPI_UNFRIENDLY_OPS = setOf(
-            "Attention",
-            "MultiHeadAttention",
-            "LayerNormalization",
-            "SimplifiedLayerNormalization",
-            "SkipLayerNormalization",
-            "GridSample",
-            "DeformConv",
-            "Einsum",
-            "NonZero",
-            "Range",
-            "Loop"
-        )
-    }
 }
-

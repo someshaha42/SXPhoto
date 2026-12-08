@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.bgremove.BgInferenceTimeEstimator
 import com.example.bgremove.BgRemovalProgressState
+import com.example.bgremove.OnnxCompatibilityReport
 import com.example.bgremove.OnnxModelMetadata
 import com.example.ui.theme.MinimalistRoyalBlue
 import com.example.ui.theme.StudioAmber
@@ -76,12 +78,14 @@ fun BgRemoveToolPanel(
     statusText: String?,
     qualityScore: Float?,
     bgRemovalProgress: BgRemovalProgressState? = null,
+    compatibilityReports: Map<String, OnnxCompatibilityReport> = emptyMap(),
     onImportClick: () -> Unit,
     onProcessOrApplyClick: () -> Unit,
     onCancelClick: () -> Unit = onProcessOrApplyClick,
     onSelectModel: (String) -> Unit,
     onCycleNormalization: (String) -> Unit = {},
     onDeleteModel: (String) -> Unit,
+    onInspectCompatibility: (String) -> Unit = {},
     onOpenEraserClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -491,6 +495,26 @@ fun BgRemoveToolPanel(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = if (isSelected) "Selected" else "Applied",
                                     tint = style.ink,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            val modelReport = compatibilityReports[model.id]
+                            IconButton(
+                                onClick = { onInspectCompatibility(model.id) },
+                                enabled = !isRemoving,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("bg_model_info_${model.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = "Compatibility details for ${model.displayName}",
+                                    tint = if (modelReport != null) {
+                                        statusBadgeColor(modelReport.overallStatus)
+                                    } else {
+                                        style.ink
+                                    },
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

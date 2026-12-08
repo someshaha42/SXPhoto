@@ -45,10 +45,13 @@ object DynamicOnnxEngine {
         val usedWidth: Int,
         val usedHeight: Int,
         val resolvedDynamicDims: Pair<Int, Int>? = null,
+        val preprocessMs: Long = 0L,
         val inferenceMs: Long = 0L,
         val postProcessMs: Long = 0L,
         val inputLayout: String = "NCHW",
-        val inputDtype: String = "FLOAT"
+        val inputDtype: String = "FLOAT",
+        val adaptationStrategy: String = "Direct Resize",
+        val outputSpecs: List<OnnxTensorSpecSnapshot> = emptyList()
     )
 
     data class ModelValidationResult(
@@ -68,17 +71,35 @@ object DynamicOnnxEngine {
         val fixedHeight: Int,
         val channels: Int = 3,
         val is3D: Boolean = false
-    )
+    ) {
+        fun toSnapshot(isRequired: Boolean = true): OnnxTensorSpecSnapshot {
+            return OnnxTensorSpecSnapshot(
+                name = inputName,
+                dims = shape.toList(),
+                dataType = javaType.name,
+                isDynamic = shape.any { it <= 0L },
+                isRequired = isRequired
+            )
+        }
+    }
 
     private data class ParsedOnnxProtoHeader(
         val sawGraphOrHeader: Boolean,
+        val irVersion: Int,
+        val producerName: String,
+        val graphName: String,
         val opsetVersion: Int,
         val primaryInput: InputLayoutSpec?,
+        val inputs: List<InputLayoutSpec>,
+        val initializerNames: Set<String>,
+        val initializerCount: Int,
+        val parameterCountEstimate: Long,
         val outputs: List<InputLayoutSpec>,
         val metadataProps: Map<String, String>,
         val graphHintText: String,
         val externalDataFiles: List<String>,
-        val operatorTypes: List<String>
+        val operatorTypes: List<String>,
+        val operatorDomains: List<String>
     )
 
     private object ScratchBufferPool {
@@ -116,12 +137,13 @@ object DynamicOnnxEngine {
         }
 
         @Synchronized
-        fun prepareResizedArgb8888Pixels(
+        fun prepareAdaptedArgb8888Pixels(
             source: Bitmap,
-            targetW: Int,
-            targetH: Int,
+            transform: SpatialAdaptationTransform,
             channels: Int
         ): IntArray {
+            val targetW = transform.targetWidth.coerceAtLeast(1)
+            val targetH = transform.targetHeight.coerceAtLeast(1)
             val count = targetW * targetH
             val pixels = acquirePixelBuffer(count)
             val isHardware = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
@@ -137,7 +159,7 @@ object DynamicOnnxEngine {
                 val isArgb8888 = softwareSource.config == Bitmap.Config.ARGB_8888
                 val sameDims = softwareSource.width == targetW && softwareSource.height == targetH
 
-                if (sameDims && isArgb8888) {
+                if (!transform.hasPadding && sameDims && isArgb8888) {
                     softwareSource.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
                     return pixels
                 }
@@ -155,14 +177,22 @@ object DynamicOnnxEngine {
                 if (channels == 4) {
                     target.eraseColor(Color.TRANSPARENT)
                 } else {
-                    // Composite over pure white once in native Skia so transparent areas/non-ARGB configs
-                    // convert cleanly in a single pass with zero intermediate full-res bitmap copy.
-                    target.eraseColor(Color.WHITE)
+                    target.eraseColor(transform.padColorArgb)
+                }
+                val dstRect = if (transform.hasPadding) {
+                    Rect(
+                        transform.padLeft,
+                        transform.padTop,
+                        transform.padLeft + transform.contentWidth,
+                        transform.padTop + transform.contentHeight
+                    )
+                } else {
+                    Rect(0, 0, targetW, targetH)
                 }
                 canvas.drawBitmap(
                     softwareSource,
                     null,
-                    Rect(0, 0, targetW, targetH),
+                    dstRect,
                     resizePaint
                 )
                 target.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
@@ -218,7 +248,21 @@ object DynamicOnnxEngine {
         )
         val specSummary = buildSpecSummary(inputSpec, isBgr)
 
-        return OnnxModelMetadata(
+        val initSet = parsed?.initializerNames.orEmpty()
+        val realInputs = parsed?.inputs
+            ?.filter { it.inputName !in initSet && !looksLikeInitializerName(it.inputName) }
+            .orEmpty()
+            .ifEmpty { listOf(inputSpec) }
+        val inputSnapshots = realInputs.map { spec ->
+            val isPrimary = spec.inputName == inputSpec.inputName
+            val isRequired = isPrimary || spec.dimsSafe().isNotEmpty()
+            spec.toSnapshot(isRequired = isRequired)
+        }
+        val outputSnapshots = parsed?.outputs.orEmpty().map { it.toSnapshot(isRequired = false) }
+        val reqNames = inputSnapshots.filter { it.isRequired }.map { it.name }
+        val optNames = inputSnapshots.filter { !it.isRequired }.map { it.name }
+
+        val preliminary = OnnxModelMetadata(
             id = existingId ?: "imported:$fileName",
             displayName = fileName,
             fileName = fileName,
@@ -239,9 +283,30 @@ object DynamicOnnxEngine {
             externalDataFiles = referencedExtFiles,
             operatorTypes = parsed?.operatorTypes.orEmpty(),
             customMean = customMean,
-            customStd = customStd
+            customStd = customStd,
+            irVersion = parsed?.irVersion ?: 0,
+            producerName = parsed?.producerName.orEmpty(),
+            graphName = parsed?.graphName.orEmpty(),
+            parameterCountEstimate = parsed?.parameterCountEstimate ?: 0L,
+            initializerCount = parsed?.initializerCount ?: 0,
+            inputSpecs = inputSnapshots,
+            outputSpecs = outputSnapshots,
+            optionalInputNames = optNames,
+            requiredInputNames = reqNames,
+            operatorDomains = parsed?.operatorDomains.orEmpty(),
+            metadataProps = metaProps
         )
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(preliminary)
+        return preliminary.copy(adapterId = adapter.adapterId)
     }
+
+    private fun looksLikeInitializerName(name: String): Boolean {
+        val lname = name.lowercase()
+        return lname.endsWith(".weight") || lname.endsWith(".bias") ||
+            lname.contains("running_mean") || lname.contains("running_var")
+    }
+
+    private fun InputLayoutSpec.dimsSafe(): List<Long> = shape.toList()
 
     /**
      * Validates protobuf header integrity and external weight file dependencies BEFORE creating an OrtSession.
@@ -391,7 +456,12 @@ object DynamicOnnxEngine {
             val hintParts = mutableListOf<String>()
             val externalFiles = LinkedHashSet<String>()
             val opTypes = LinkedHashSet<String>()
+            val opDomains = LinkedHashSet<String>()
+            val initNames = LinkedHashSet<String>()
+            val graphState = GraphParseStats()
             var opsetVersion = 0
+            var irVersion = 0
+            var producerName = ""
             var sawHeader = false
 
             while (true) {
@@ -404,13 +474,18 @@ object DynamicOnnxEngine {
                 when {
                     fieldNumber == 1 && wireType == 0 -> { // ir_version
                         val ir = readVarint64OrNull(raw) ?: return null
-                        if (ir in 1..64) sawHeader = true else return null
+                        if (ir in 1..64) {
+                            irVersion = ir.toInt()
+                            sawHeader = true
+                        } else return null
                     }
                     fieldNumber in 2..4 && wireType == 2 -> { // producer_name / version / domain
                         val len = readVarint64OrNull(raw) ?: return null
                         if (len < 0L) return null
                         if (len in 1..256) {
-                            hintParts.add(String(readExactBytes(raw, len.toInt()), Charsets.UTF_8))
+                            val txt = String(readExactBytes(raw, len.toInt()), Charsets.UTF_8)
+                            if (fieldNumber == 2 && producerName.isBlank()) producerName = txt
+                            hintParts.add(txt)
                         } else if (len > 0L) {
                             skipFully(raw, len)
                         }
@@ -435,13 +510,17 @@ object DynamicOnnxEngine {
                             outOutputs = outputs,
                             outHintParts = hintParts,
                             outExternalFiles = externalFiles,
-                            outOpTypes = opTypes
+                            outOpTypes = opTypes,
+                            outOpDomains = opDomains,
+                            outInitNames = initNames,
+                            stats = graphState
                         )
                     }
                     fieldNumber == 8 && wireType == 2 -> { // opset_import (OperatorSetIdProto)
                         val len = readVarint64OrNull(raw) ?: return null
                         if (len in 1..1024) {
                             val (domain, ver) = parseOpsetImportProto(readExactBytes(raw, len.toInt()))
+                            if (domain.isNotBlank()) opDomains.add(domain)
                             if (domain.isEmpty() || domain == "ai.onnx") {
                                 if (ver > opsetVersion) opsetVersion = ver
                             }
@@ -469,17 +548,17 @@ object DynamicOnnxEngine {
             }
 
             if (!sawHeader && inputs.isEmpty()) return null
-            val chosenInput = inputs.firstOrNull { spec ->
-                val lname = spec.inputName.lowercase()
-                !lname.endsWith(".weight") && !lname.endsWith(".bias") &&
-                    !lname.contains("running_mean") && !lname.contains("running_var") &&
+            val nonInitInputs = inputs.filter { it.inputName !in initNames }
+            val candidateInputs = nonInitInputs.ifEmpty { inputs }
+            val chosenInput = candidateInputs.firstOrNull { spec ->
+                !looksLikeInitializerName(spec.inputName) &&
                     spec.shape.size == 4 &&
                     (spec.shape[0] <= 1L) &&
                     (spec.channels in setOf(1, 3, 4)) &&
                     (spec.fixedWidth <= 0 || spec.fixedWidth >= 32)
-            } ?: inputs.firstOrNull { it.shape.size == 4 && it.shape[0] <= 1L }
-                ?: inputs.firstOrNull { it.shape.size == 4 }
-                ?: inputs.firstOrNull()
+            } ?: candidateInputs.firstOrNull { it.shape.size == 4 && it.shape[0] <= 1L }
+                ?: candidateInputs.firstOrNull { it.shape.size == 4 }
+                ?: candidateInputs.firstOrNull()
 
             // If input has dynamic spatial dimensions (-1), check if output has fixed spatial dimensions
             val primaryInput = if (chosenInput != null && (chosenInput.fixedWidth <= 0 || chosenInput.fixedHeight <= 0)) {
@@ -498,16 +577,30 @@ object DynamicOnnxEngine {
 
             return ParsedOnnxProtoHeader(
                 sawGraphOrHeader = sawHeader,
+                irVersion = irVersion,
+                producerName = producerName,
+                graphName = graphState.graphName,
                 opsetVersion = opsetVersion,
                 primaryInput = primaryInput,
+                inputs = inputs,
+                initializerNames = initNames,
+                initializerCount = graphState.initializerCount,
+                parameterCountEstimate = graphState.parameterCount,
                 outputs = outputs,
                 metadataProps = metadataProps,
                 graphHintText = hintParts.joinToString(" "),
                 externalDataFiles = externalFiles.toList(),
-                operatorTypes = opTypes.toList()
+                operatorTypes = opTypes.toList(),
+                operatorDomains = opDomains.toList()
             )
         }
     }
+
+    private class GraphParseStats(
+        var graphName: String = "",
+        var initializerCount: Int = 0,
+        var parameterCount: Long = 0L
+    )
 
     private fun parseGraphProtoStream(
         graphStream: LimitedInputStream,
@@ -515,7 +608,10 @@ object DynamicOnnxEngine {
         outOutputs: MutableList<InputLayoutSpec>,
         outHintParts: MutableList<String>,
         outExternalFiles: MutableSet<String>,
-        outOpTypes: MutableSet<String>
+        outOpTypes: MutableSet<String>,
+        outOpDomains: MutableSet<String>,
+        outInitNames: MutableSet<String>,
+        stats: GraphParseStats
     ) {
         var inspectedNodes = 0
         while (graphStream.remaining > 0L) {
@@ -532,9 +628,9 @@ object DynamicOnnxEngine {
                         inspectedNodes < MAX_NODES_TO_INSPECT_OPS &&
                         outOpTypes.size < MAX_DISTINCT_OPS
                     ) {
-                        parseNodeOpTypeOnly(LimitedInputStream(graphStream, len))?.let { op ->
-                            if (op.isNotBlank()) outOpTypes.add(op)
-                        }
+                        val (op, dom) = parseNodeOpAndDomainOnly(LimitedInputStream(graphStream, len))
+                        if (!op.isNullOrBlank()) outOpTypes.add(op)
+                        if (!dom.isNullOrBlank()) outOpDomains.add(dom)
                         inspectedNodes++
                     } else if (len > 0L) {
                         skipFully(graphStream, len)
@@ -543,16 +639,24 @@ object DynamicOnnxEngine {
                 (fieldNumber == 2 || fieldNumber == 10) && wireType == 2 -> { // graph name / doc_string
                     val len = readVarint64OrNull(graphStream) ?: break
                     if (len in 1..4096) {
-                        outHintParts.add(String(readExactBytes(graphStream, len.toInt()), Charsets.UTF_8))
+                        val txt = String(readExactBytes(graphStream, len.toInt()), Charsets.UTF_8)
+                        if (fieldNumber == 2 && stats.graphName.isBlank()) stats.graphName = txt
+                        outHintParts.add(txt)
                     } else if (len > 0L) {
                         skipFully(graphStream, len)
                     }
                 }
-                fieldNumber == 5 && wireType == 2 -> { // GraphProto.initializer (TensorProto) - O(1) ext data scan
+                fieldNumber == 5 && wireType == 2 -> { // GraphProto.initializer (TensorProto) - O(1) ext data & param count scan
                     val len = readVarint64OrNull(graphStream) ?: break
                     if (len > 0L) {
-                        inspectTensorExternalDataLocation(LimitedInputStream(graphStream, len))?.let { loc ->
-                            outExternalFiles.add(loc)
+                        val tensorInfo = inspectTensorInitializerHeader(LimitedInputStream(graphStream, len))
+                        stats.initializerCount++
+                        stats.parameterCount += tensorInfo.paramCount
+                        if (!tensorInfo.name.isNullOrBlank() && outInitNames.size < 4096) {
+                            outInitNames.add(tensorInfo.name)
+                        }
+                        if (tensorInfo.externalLocation != null) {
+                            outExternalFiles.add(tensorInfo.externalLocation)
                         }
                     }
                 }
@@ -584,38 +688,81 @@ object DynamicOnnxEngine {
         }
     }
 
-    private fun parseNodeOpTypeOnly(nodeStream: LimitedInputStream): String? {
+    private fun parseNodeOpAndDomainOnly(nodeStream: LimitedInputStream): Pair<String?, String?> {
         var opType: String? = null
+        var domain: String? = null
         while (nodeStream.remaining > 0L) {
             val tag = readVarint64OrNull(nodeStream) ?: break
             val field = (tag ushr 3).toInt()
             val wire = (tag and 0x07L).toInt()
-            if (field == 4 && wire == 2) { // NodeProto.op_type
-                val len = (readVarint64OrNull(nodeStream) ?: break).toInt().coerceIn(0, 512)
-                opType = String(readExactBytes(nodeStream, len), Charsets.UTF_8)
-                break
-            } else {
-                if (!skipField(nodeStream, wire)) break
+            when {
+                field == 4 && wire == 2 -> { // NodeProto.op_type
+                    val len = (readVarint64OrNull(nodeStream) ?: break).toInt().coerceIn(0, 512)
+                    opType = String(readExactBytes(nodeStream, len), Charsets.UTF_8)
+                }
+                field == 7 && wire == 2 -> { // NodeProto.domain
+                    val len = (readVarint64OrNull(nodeStream) ?: break).toInt().coerceIn(0, 512)
+                    domain = String(readExactBytes(nodeStream, len), Charsets.UTF_8)
+                }
+                else -> {
+                    if (!skipField(nodeStream, wire)) break
+                }
             }
+            if (opType != null && domain != null) break
         }
         if (nodeStream.remaining > 0L) {
             skipFully(nodeStream, nodeStream.remaining)
         }
-        return opType
+        return opType to domain
     }
+
+    private data class InitializerHeaderInfo(
+        val name: String?,
+        val paramCount: Long,
+        val externalLocation: String?
+    )
 
     /**
      * Streams a TensorProto initializer in O(1) memory, skipping raw/numeric weight payloads completely
-     * while capturing `external_data` (`location`) whenever `data_location == 1` (EXTERNAL).
+     * while capturing shape param count, name, and `external_data` (`location`).
      */
-    private fun inspectTensorExternalDataLocation(tensorStream: LimitedInputStream): String? {
+    private fun inspectTensorInitializerHeader(tensorStream: LimitedInputStream): InitializerHeaderInfo {
         var isExternal = false
         var location: String? = null
+        var name: String? = null
+        var dimsProduct = 1L
+        var sawDim = false
         while (tensorStream.remaining > 0L) {
             val tag = readVarint64OrNull(tensorStream) ?: break
             val field = (tag ushr 3).toInt()
             val wire = (tag and 0x07L).toInt()
             when {
+                field == 1 && wire == 0 -> { // TensorProto.dims (unpacked repeated int64)
+                    val d = readVarint64OrNull(tensorStream) ?: 1L
+                    if (d > 0L) {
+                        dimsProduct = (dimsProduct * d).coerceAtMost(100_000_000_000L)
+                        sawDim = true
+                    }
+                }
+                field == 1 && wire == 2 -> { // TensorProto.dims (packed repeated int64)
+                    val len = (readVarint64OrNull(tensorStream) ?: break).toInt().coerceIn(0, 1024)
+                    val dimStream = LimitedInputStream(tensorStream, len.toLong())
+                    while (dimStream.remaining > 0L) {
+                        val d = readVarint64OrNull(dimStream) ?: break
+                        if (d > 0L) {
+                            dimsProduct = (dimsProduct * d).coerceAtMost(100_000_000_000L)
+                            sawDim = true
+                        }
+                    }
+                }
+                field == 8 && wire == 2 -> { // TensorProto.name
+                    val len = readVarint64OrNull(tensorStream) ?: break
+                    if (len in 1..512) {
+                        name = String(readExactBytes(tensorStream, len.toInt()), Charsets.UTF_8)
+                    } else if (len > 0L) {
+                        skipFully(tensorStream, len)
+                    }
+                }
                 field == 13 && wire == 2 -> { // TensorProto.external_data (StringStringEntryProto)
                     val len = readVarint64OrNull(tensorStream) ?: break
                     if (len in 1..4096) {
@@ -635,7 +782,6 @@ object DynamicOnnxEngine {
                     if (dataLoc == 1L) isExternal = true
                 }
                 else -> {
-                    // Immediately skip raw_data (field 9), float_data (4), int32_data (5), etc.
                     if (!skipField(tensorStream, wire)) break
                 }
             }
@@ -643,7 +789,11 @@ object DynamicOnnxEngine {
         if (tensorStream.remaining > 0L) {
             skipFully(tensorStream, tensorStream.remaining)
         }
-        return if (isExternal) location else null
+        return InitializerHeaderInfo(
+            name = name,
+            paramCount = if (sawDim) dimsProduct else 0L,
+            externalLocation = if (isExternal) location else null
+        )
     }
 
     private fun parseOpsetImportProto(bytes: ByteArray): Pair<String, Int> {
@@ -1126,12 +1276,14 @@ object DynamicOnnxEngine {
         availableMemoryBytes: Long = Long.MAX_VALUE
     ): SegmentationRunOutcome {
         val inputSpec = resolvePrimaryImageInput(session)
-        val (initialW, initialH) = resolveTargetDimensions(
+        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
+        val transform = OnnxSpatialAndIoProcessor.resolveSpatialAdaptation(
             sourceW = sourceBitmap.width,
             sourceH = sourceBitmap.height,
             model = model,
-            inputSpecWidth = inputSpec.fixedWidth,
-            inputSpecHeight = inputSpec.fixedHeight,
+            adapter = adapter,
+            specFixedW = inputSpec.fixedWidth,
+            specFixedH = inputSpec.fixedHeight,
             availableMemoryBytes = availableMemoryBytes
         )
         val customMeta = runCatching { session.metadata.customMetadata }.getOrNull()
@@ -1155,8 +1307,7 @@ object DynamicOnnxEngine {
             env = env,
             session = session,
             spec = inputSpec,
-            targetW = initialW,
-            targetH = initialH,
+            transform = transform,
             normMode = normMode,
             isBgr = isBgr,
             customMean = metaMean,
@@ -1180,8 +1331,8 @@ object DynamicOnnxEngine {
         if (hasDynamicSpatialDims && isRecoverableShapeErr && !isOom) {
             val candidates = buildAdaptiveCandidateAttempts(
                 inputSpec = inputSpec,
-                failedW = initialW,
-                failedH = initialH,
+                failedW = transform.targetWidth,
+                failedH = transform.targetHeight,
                 isOom = false,
                 errorMessage = primaryFailure.message
             )
@@ -1190,13 +1341,21 @@ object DynamicOnnxEngine {
                     throw java.util.concurrent.CancellationException("Background removal cancelled.")
                 }
                 val candSpec = if (candNhwc == inputSpec.isNhwc) inputSpec else inputSpec.copy(isNhwc = candNhwc)
+                val candTransform = OnnxSpatialAndIoProcessor.resolveSpatialAdaptation(
+                    sourceW = sourceBitmap.width,
+                    sourceH = sourceBitmap.height,
+                    model = model,
+                    adapter = adapter,
+                    specFixedW = candW,
+                    specFixedH = candH,
+                    availableMemoryBytes = availableMemoryBytes
+                )
                 val attempt = tryRunSinglePass(
                     sourceBitmap = sourceBitmap,
                     env = env,
                     session = session,
                     spec = candSpec,
-                    targetW = candW,
-                    targetH = candH,
+                    transform = candTransform,
                     normMode = normMode,
                     isBgr = isBgr,
                     customMean = metaMean,
@@ -1224,8 +1383,7 @@ object DynamicOnnxEngine {
         env: OrtEnvironment,
         session: OrtSession,
         spec: InputLayoutSpec,
-        targetW: Int,
-        targetH: Int,
+        transform: SpatialAdaptationTransform,
         normMode: OnnxNormalizationMode,
         isBgr: Boolean,
         customMean: List<Float>,
@@ -1233,19 +1391,22 @@ object DynamicOnnxEngine {
         model: OnnxModelMetadata,
         runOptions: OrtSession.RunOptions?
     ): Result<SegmentationRunOutcome> {
+        val targetW = transform.targetWidth
+        val targetH = transform.targetHeight
         return try {
+            val tPre0 = System.currentTimeMillis()
             val inputTensors = buildInputTensors(
                 sourceBitmap = sourceBitmap,
                 env = env,
                 session = session,
                 primarySpec = spec,
-                targetW = targetW,
-                targetH = targetH,
+                transform = transform,
                 normMode = normMode,
                 isBgr = isBgr,
                 customMean = customMean,
                 customStd = customStd
             )
+            val preMs = (System.currentTimeMillis() - tPre0).coerceAtLeast(1L)
             try {
                 val tInf0 = System.currentTimeMillis()
                 val outputs = if (runOptions != null) {
@@ -1256,21 +1417,30 @@ object DynamicOnnxEngine {
                 val infMs = (System.currentTimeMillis() - tInf0).coerceAtLeast(1L)
                 outputs.use { res ->
                     val tPost0 = System.currentTimeMillis()
-                    val (rawFloats, outW, outH) = extractBestMaskTensor(res, targetW, targetH)
+                    val (rawFloats, outW, outH, outSnapshots) = extractBestMaskTensor(res, targetW, targetH, model)
                     val processed = postProcessMaskValues(rawFloats, outW, outH, model)
                     validateNonDegenerateMask(processed, outW, outH, model)
-                    val quality = computeMatteQualityScore(processed, outW, outH)
+                    val alignedMatte = OnnxSpatialAndIoProcessor.unpadMaskToOriginalContent(
+                        alpha = processed,
+                        maskW = outW,
+                        maskH = outH,
+                        transform = transform
+                    )
+                    val quality = computeMatteQualityScore(alignedMatte.alpha, alignedMatte.width, alignedMatte.height)
                     val postMs = (System.currentTimeMillis() - tPost0).coerceAtLeast(1L)
                     Result.success(
                         SegmentationRunOutcome(
-                            matte = MattePrediction(alpha = processed, width = outW, height = outH),
+                            matte = alignedMatte,
                             qualityScore = quality,
                             usedWidth = targetW,
                             usedHeight = targetH,
+                            preprocessMs = preMs,
                             inferenceMs = infMs,
                             postProcessMs = postMs,
                             inputLayout = if (spec.isNhwc) "NHWC" else "NCHW",
-                            inputDtype = spec.javaType.name
+                            inputDtype = spec.javaType.name,
+                            adaptationStrategy = transform.describe(),
+                            outputSpecs = outSnapshots
                         )
                     )
                 }
@@ -1371,6 +1541,10 @@ object DynamicOnnxEngine {
         val raw = t.message.orEmpty()
         val lower = raw.lowercase()
         return when {
+            lower.contains("insufficient_ram") || lower.contains("not_enough_ram") -> raw
+            lower.contains("not available in device") -> "Not available in device"
+            lower.contains("timed out") -> raw
+            lower.contains("non-spatial output") -> raw
             lower.contains("missing external weight") || lower.contains("no such file") || lower.contains("external data") || lower.contains("open file") ->
                 "Missing external weights for '${model.displayName}'. Import the .onnx file together with its .onnx.data file or .zip bundle."
             lower.contains("reshape") || lower.contains("dimension") || lower.contains("got:") ->
@@ -1380,7 +1554,7 @@ object DynamicOnnxEngine {
             lower.contains("terminate") || t is java.util.concurrent.CancellationException ->
                 "Background removal cancelled."
             lower.contains("memory") || lower.contains("ram") || t is OutOfMemoryError ->
-                "Not enough free RAM on device to run '${model.displayName}' (${model.formattedSize})."
+                "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Not enough free RAM on device to run '${model.displayName}' (${model.formattedSize})."
             raw.length > 180 ->
                 "Could not run '${model.displayName}': ${raw.substringAfter("message:").trim().take(120)}"
             raw.isNotBlank() -> raw
@@ -1393,13 +1567,14 @@ object DynamicOnnxEngine {
         env: OrtEnvironment,
         session: OrtSession,
         primarySpec: InputLayoutSpec,
-        targetW: Int,
-        targetH: Int,
+        transform: SpatialAdaptationTransform,
         normMode: OnnxNormalizationMode,
         isBgr: Boolean,
         customMean: List<Float>,
         customStd: List<Float>
     ): Map<String, OnnxTensor> {
+        val targetW = transform.targetWidth
+        val targetH = transform.targetHeight
         val result = LinkedHashMap<String, OnnxTensor>()
         val countLong = targetW.toLong() * targetH.toLong()
         require(countLong in 1L..16_000_000L) {
@@ -1407,7 +1582,7 @@ object DynamicOnnxEngine {
         }
         val count = countLong.toInt()
         val chCount = primarySpec.channels.coerceIn(1, 4)
-        val pixels = ScratchBufferPool.prepareResizedArgb8888Pixels(sourceBitmap, targetW, targetH, chCount)
+        val pixels = ScratchBufferPool.prepareAdaptedArgb8888Pixels(sourceBitmap, transform, chCount)
 
         val shape = if (primarySpec.is3D) {
             if (primarySpec.isNhwc) {
@@ -1953,11 +2128,19 @@ object DynamicOnnxEngine {
         return out
     }
 
+    private data class ExtractedMaskResult(
+        val alpha: FloatArray,
+        val width: Int,
+        val height: Int,
+        val outputSnapshots: List<OnnxTensorSpecSnapshot>
+    )
+
     private fun extractBestMaskTensor(
         outputs: OrtSession.Result,
         fallbackW: Int,
-        fallbackH: Int
-    ): Triple<FloatArray, Int, Int> {
+        fallbackH: Int,
+        model: OnnxModelMetadata
+    ): ExtractedMaskResult {
         var bestEntry: Pair<OnnxTensor, TensorInfo>? = null
         var bestScore = Int.MIN_VALUE
 
@@ -1965,6 +2148,15 @@ object DynamicOnnxEngine {
             val tensor = entry.value as? OnnxTensor ?: return@mapNotNull null
             val info = tensor.info
             Triple(entry.key, tensor, info)
+        }
+        val outputSnapshots = allEntries.map { (name, _, info) ->
+            OnnxTensorSpecSnapshot(
+                name = name,
+                dims = info.shape.toList(),
+                dataType = info.type.name,
+                isDynamic = false,
+                isRequired = false
+            )
         }
 
         for ((idx, triple) in allEntries.withIndex()) {
@@ -1992,7 +2184,6 @@ object DynamicOnnxEngine {
             } else if (shape.size == 4 && (shape[1] == 3L || shape[3] == 3L)) {
                 score += 10
             } else if (shape.size == 4 && shape[1] > 4L && shape[3] > 4L) {
-                // High-channel intermediate feature map — strongly avoid selecting as mask
                 score -= 200
             }
 
@@ -2002,8 +2193,17 @@ object DynamicOnnxEngine {
             }
         }
 
-        val (tensor, info) = bestEntry ?: error("Model returned no compatible mask output tensor.")
+        val (tensor, info) = bestEntry ?: error("Model '${model.displayName}' returned no compatible mask output tensor.")
         val shape = info.shape
+        val looksLikeDetectionOrVector = when {
+            shape.size <= 1 -> true
+            shape.size == 2 && (shape[0] <= 1L || shape[1] <= 10L) -> true
+            shape.size == 3 && shape[0] <= 1L && (shape[1] <= 10L || shape[2] <= 10L) -> true
+            else -> false
+        }
+        if (looksLikeDetectionOrVector) {
+            error("Model '${model.displayName}' produced non-spatial output ${shape.contentToString()} (likely detection/classification rather than segmentation/alpha matte).")
+        }
         val raw = readTensorAsFloats(tensor, info)
 
         return when {
@@ -2012,38 +2212,38 @@ object DynamicOnnxEngine {
                 val w = shape[3].toInt().coerceAtLeast(1)
                 val count = minOf(w * h, raw.size / 2)
                 val fg = resolveTwoClassForeground(raw, count, isNhwc = false)
-                Triple(fg, w, h)
+                ExtractedMaskResult(fg, w, h, outputSnapshots)
             }
             shape.size == 4 && shape[3] == 2L -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
                 val w = shape[2].toInt().coerceAtLeast(1)
                 val count = minOf(w * h, raw.size / 2)
                 val fg = resolveTwoClassForeground(raw, count, isNhwc = true)
-                Triple(fg, w, h)
+                ExtractedMaskResult(fg, w, h, outputSnapshots)
             }
             shape.size == 4 && shape[3] == 1L -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
                 val w = shape[2].toInt().coerceAtLeast(1)
-                Triple(raw, w, h)
+                ExtractedMaskResult(raw, w, h, outputSnapshots)
             }
             shape.size == 4 && shape[1] == 3L -> {
                 val h = shape[2].toInt().coerceAtLeast(1)
                 val w = shape[3].toInt().coerceAtLeast(1)
                 val count = minOf(w * h, raw.size / 3)
                 val avg = FloatArray(count) { i -> (raw[i] + raw[count + i] + raw[count * 2 + i]) / 3f }
-                Triple(avg, w, h)
+                ExtractedMaskResult(avg, w, h, outputSnapshots)
             }
             shape.size == 4 && shape[3] == 3L -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
                 val w = shape[2].toInt().coerceAtLeast(1)
                 val count = minOf(w * h, raw.size / 3)
                 val avg = FloatArray(count) { i -> (raw[i * 3] + raw[i * 3 + 1] + raw[i * 3 + 2]) / 3f }
-                Triple(avg, w, h)
+                ExtractedMaskResult(avg, w, h, outputSnapshots)
             }
             shape.size == 4 -> {
                 val h = shape[2].toInt().coerceAtLeast(1)
                 val w = shape[3].toInt().coerceAtLeast(1)
-                Triple(raw, w, h)
+                ExtractedMaskResult(raw, w, h, outputSnapshots)
             }
             shape.size == 3 && (shape[2] == 1L || shape[2] == 3L || shape[2] == 4L) && shape[0] > 4L -> {
                 val h = shape[0].toInt().coerceAtLeast(1)
@@ -2052,19 +2252,19 @@ object DynamicOnnxEngine {
                 val out = FloatArray(minOf(w * h, raw.size / ch)) { i ->
                     if (ch == 1) raw[i] else raw[i * ch]
                 }
-                Triple(out, w, h)
+                ExtractedMaskResult(out, w, h, outputSnapshots)
             }
             shape.size == 3 -> {
                 val h = shape[1].toInt().coerceAtLeast(1)
                 val w = shape[2].toInt().coerceAtLeast(1)
-                Triple(raw, w, h)
+                ExtractedMaskResult(raw, w, h, outputSnapshots)
             }
             shape.size == 2 -> {
                 val h = shape[0].toInt().coerceAtLeast(1)
                 val w = shape[1].toInt().coerceAtLeast(1)
-                Triple(raw, w, h)
+                ExtractedMaskResult(raw, w, h, outputSnapshots)
             }
-            else -> Triple(raw, fallbackW, fallbackH)
+            else -> ExtractedMaskResult(raw, fallbackW, fallbackH, outputSnapshots)
         }
     }
 

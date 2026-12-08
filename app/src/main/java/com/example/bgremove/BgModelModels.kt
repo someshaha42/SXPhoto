@@ -17,6 +17,20 @@ enum class OnnxNormalizationMode(val label: String) {
 }
 
 @Serializable
+data class OnnxTensorSpecSnapshot(
+    val name: String,
+    val dims: List<Long> = emptyList(),
+    val dataType: String = "FLOAT",
+    val isDynamic: Boolean = false,
+    val isRequired: Boolean = true
+) {
+    val formattedShape: String
+        get() = if (dims.isEmpty()) "[]" else dims.joinToString("×", prefix = "[", postfix = "]") {
+            if (it <= 0L) "?" else it.toString()
+        }
+}
+
+@Serializable
 data class OnnxModelMetadata(
     val id: String,
     val displayName: String,
@@ -40,7 +54,19 @@ data class OnnxModelMetadata(
     val customMean: List<Float> = emptyList(),
     val customStd: List<Float> = emptyList(),
     val preferredProvider: String = "AUTO",
-    val isDirectReference: Boolean = false
+    val isDirectReference: Boolean = false,
+    val irVersion: Int = 0,
+    val producerName: String = "",
+    val graphName: String = "",
+    val parameterCountEstimate: Long = 0L,
+    val initializerCount: Int = 0,
+    val inputSpecs: List<OnnxTensorSpecSnapshot> = emptyList(),
+    val outputSpecs: List<OnnxTensorSpecSnapshot> = emptyList(),
+    val optionalInputNames: List<String> = emptyList(),
+    val requiredInputNames: List<String> = emptyList(),
+    val operatorDomains: List<String> = emptyList(),
+    val adapterId: String = "generic_onnx",
+    val metadataProps: Map<String, String> = emptyMap()
 ) {
     val totalSizeBytes: Long
         get() = (fileSizeBytes.coerceAtLeast(0L) + externalDataSizeBytes.coerceAtLeast(0L))
@@ -63,15 +89,20 @@ data class OnnxModelMetadata(
 
 data class BgInferenceMetrics(
     val coldLoadMs: Long = 0L,
+    val epInitMs: Long = 0L,
+    val preprocessMs: Long = 0L,
     val inferenceMs: Long = 0L,
     val postProcessMs: Long = 0L,
+    val totalMs: Long = 0L,
     val peakHeapDeltaBytes: Long = 0L,
+    val peakSysMemDeltaBytes: Long = 0L,
     val executionProvider: String = "CPU",
     val usedWidth: Int = 0,
     val usedHeight: Int = 0,
     val layout: String = "NCHW",
     val dtype: String = "FLOAT",
-    val qualityScore: Float = 0f
+    val qualityScore: Float = 0f,
+    val adaptationStrategy: String = ""
 )
 
 data class ImportModelsResult(
