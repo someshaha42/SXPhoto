@@ -1042,7 +1042,7 @@ class FontRenderEngine(private val context: Context) {
         if (drawReverseOutlineForeground || drawReverseBgForeground) {
             val revFillPaint = TextPaint(textPaint).apply {
                 style = Paint.Style.FILL
-                color = contrastingFillColor(accentColorInt)
+                color = com.example.effects.engine.EffectProcessor.resolveContrastForeground(accentColorInt)
                 alpha = layerAlpha
                 clearShadowLayer()
             }
@@ -1398,13 +1398,17 @@ class FontRenderEngine(private val context: Context) {
             }
         } else null
 
-        if (depthPx > 0.25f && baseThreeDAlpha > 0) {
-            val useBlur = blurPx > 0.5f
+        val plan = com.example.effects.engine.EffectProcessor.computeThreeDStepPlan(
+            accent = accent,
+            scaleRatio = scaleRatio,
+            opacityMultiplier = layer.opacity
+        )
+        if (plan != null) {
             val stepPaint = TextPaint(baseTextPaint).apply {
                 style = Paint.Style.FILL
                 clearShadowLayer()
-                if (useBlur) {
-                    maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                if (plan.useBlur) {
+                    maskFilter = BlurMaskFilter(plan.blurPx, BlurMaskFilter.Blur.NORMAL)
                 }
                 if (textureShader != null) {
                     shader = textureShader
@@ -1419,59 +1423,33 @@ class FontRenderEngine(private val context: Context) {
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .build()
 
-            val steps = when {
-                accent.threeDType == ThreeDStyleType.STACKED ->
-                    (depthPx / (3.8f * scaleRatio)).roundToInt().coerceIn(3, 14)
-                useBlur ->
-                    ceil((depthPx / 4.5f).toDouble()).toInt().coerceIn(4, 10)
-                else ->
-                    ceil((depthPx / 2.2f).toDouble()).toInt().coerceIn(4, 36)
-            }
-
             val shadeMatrix = if (textureShader != null) ColorMatrix() else null
 
-            for (i in steps downTo 1) {
-                val t = i.toFloat() / steps.toFloat()
-                val shadeFactor = when {
-                    accent.threeDColorMode == ThreeDColorMode.AUTO ->
-                        (0.24f + darken * 0.68f * (0.35f + 0.65f * t)).coerceIn(0f, 0.96f)
-                    accent.threeDType == ThreeDStyleType.STACKED ->
-                        (darken * (0.15f + 0.85f * t) + if (i % 2 == 0) 0.14f else 0f).coerceIn(0f, 0.96f)
-                    else ->
-                        (darken * (0.20f + 0.80f * t)).coerceIn(0f, 0.96f)
-                }
-
-                val stepAlpha = if (accent.threeDType == ThreeDStyleType.SHADOW_3D) {
-                    (baseThreeDAlpha * (1f - 0.65f * t)).roundToInt().coerceIn(0, 255)
-                } else {
-                    baseThreeDAlpha
-                }
-
+            for (sample in plan.samples) {
                 if (textureShader != null && shadeMatrix != null) {
-                    val gain = (1f - shadeFactor).coerceIn(0.04f, 1f)
+                    val gain = (1f - sample.shade).coerceIn(0.04f, 1f)
                     shadeMatrix.setScale(gain, gain, gain, 1f)
                     stepPaint.colorFilter = ColorMatrixColorFilter(shadeMatrix)
-                    stepPaint.alpha = stepAlpha
+                    stepPaint.alpha = sample.stepAlpha
                 } else {
-                    val baseRgb = when (accent.threeDColorMode) {
+                    val baseRgb = when (plan.colorMode) {
                         ThreeDColorMode.AUTO -> frontSeedRgb
-                        ThreeDColorMode.SOLID -> color1Rgb
-                        ThreeDColorMode.GRADIENT -> ColorUtils.blendARGB(color1Rgb, color2Rgb, t)
+                        ThreeDColorMode.SOLID -> plan.primaryColorInt
+                        ThreeDColorMode.GRADIENT -> ColorUtils.blendARGB(plan.primaryColorInt, plan.gradientEndColorInt, sample.t)
                     }
-                    val stepRgb = if (shadeFactor > 0.005f) {
-                        ColorUtils.blendARGB(baseRgb, android.graphics.Color.BLACK, shadeFactor)
+                    val stepRgb = if (sample.shade > 0.005f) {
+                        ColorUtils.blendARGB(baseRgb, android.graphics.Color.BLACK, sample.shade)
                     } else {
                         baseRgb
                     }
                     stepPaint.color = stepRgb
-                    stepPaint.alpha = stepAlpha
+                    stepPaint.alpha = sample.stepAlpha
                 }
 
                 canvas.save()
-                canvas.translate(dxUnit * depthPx * t, dyUnit * depthPx * t)
-                if (accent.threeDType == ThreeDStyleType.PERSPECTIVE) {
-                    val shrink = (1f - accent.threeDPerspective.coerceIn(0f, 1f) * 0.36f * t).coerceAtLeast(0.45f)
-                    canvas.scale(shrink, shrink, inkCenterX, inkCenterY)
+                canvas.translate(sample.offsetX, sample.offsetY)
+                if (sample.perspectiveScale < 0.9999f) {
+                    canvas.scale(sample.perspectiveScale, sample.perspectiveScale, inkCenterX, inkCenterY)
                 }
                 stepLayout.draw(canvas)
                 canvas.restore()
@@ -1509,14 +1487,6 @@ class FontRenderEngine(private val context: Context) {
                 .build()
                 .draw(canvas)
         }
-    }
-
-    private fun contrastingFillColor(accentColorInt: Int): Int {
-        val r = android.graphics.Color.red(accentColorInt)
-        val g = android.graphics.Color.green(accentColorInt)
-        val b = android.graphics.Color.blue(accentColorInt)
-        val luma = 0.299 * r + 0.587 * g + 0.114 * b
-        return if (luma >= 128.0) android.graphics.Color.BLACK else android.graphics.Color.WHITE
     }
 
     /**

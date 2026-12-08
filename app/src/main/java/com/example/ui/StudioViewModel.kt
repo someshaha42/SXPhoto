@@ -9,7 +9,6 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.net.Uri
-import android.provider.OpenableColumns
 import com.example.draw.DrawBrushPreset
 import com.example.draw.DrawColorTab
 import com.example.draw.DrawEngine
@@ -20,10 +19,7 @@ import com.example.draw.DrawToolMode
 import com.example.draw.DrawToolState
 import com.example.draw.VectorDrawingStroke
 import com.example.draw.VectorStrokePoint
-import com.example.effects.XmlEffectDefinition
-import com.example.effects.XmlEffectExecutionStatus
-import com.example.effects.XmlEffectRepository
-import com.example.effects.XmlEffectRuntimeEngine
+import com.example.effects.engine.EffectRegistry
 import com.example.eraser.EraserEngine
 import com.example.eraser.EraserMode
 import com.example.eraser.EraserToolState
@@ -48,20 +44,7 @@ import com.example.fonts.FontRenderEngine
 import com.example.fonts.FontRepository
 import com.example.fonts.FontSource
 import com.example.fonts.ImportHistoryEntry
-import com.example.importer.AllFilesAccessHelper
-import com.example.importer.AllFilesAccessUiState
-import com.example.importer.ArchiveSortOrder
-import com.example.importer.ImportableFileItem
-import com.example.importer.ImportableFileKind
-import com.example.importer.UniversalArchiveProcessor
-import com.example.importer.UniversalImportContext
-import com.example.importer.UniversalImportTab
-import com.example.importer.UniversalImportUiState
-import com.example.importer.UniversalScanHistoryRepository
-import com.example.importer.UniversalStorageBrowser
-import kotlinx.coroutines.withContext
 import com.example.export.KotlinExportEngine
-import com.example.model.AppliedXmlEffect
 import com.example.model.BackgroundConfig
 import com.example.model.BackgroundMode
 import com.example.model.CanvasDimensions
@@ -160,8 +143,7 @@ enum class EyedropperTarget {
     OUTLINE_3D_COLOR,
     OUTLINE_3D_GRADIENT_END,
     OUTLINE_3D_RIM,
-    OUTLINE_SHADOW_COLOR,
-    XML_EFFECT_COLOR
+    OUTLINE_SHADOW_COLOR
 }
 
 /**
@@ -201,19 +183,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val mediaManager = MediaStorageManager(context)
     val fontRenderEngine = FontRenderEngine(context)
     val fontRepository = FontRepository(context, fontRenderEngine)
-    val xmlEffectRepository = XmlEffectRepository(context)
-    val universalArchiveProcessor = UniversalArchiveProcessor(context)
-    internal var allFilesAccessChecker: () -> Boolean = { AllFilesAccessHelper.isAllFilesAccessGranted() }
-    internal var scanHistoryRepository = UniversalScanHistoryRepository(context)
-    internal var universalStorageBrowser = UniversalStorageBrowser(
-        context = context,
-        allFilesAccessChecker = { allFilesAccessChecker() }
-    )
-    internal var incrementalScanCooldownMs: Long = 30_000L
-
-    private val storagePrefs by lazy {
-        context.getSharedPreferences("pixelforge_storage_prefs", Context.MODE_PRIVATE)
-    }
 
     private val _themeModeOverride = MutableStateFlow<com.example.data.AppThemeMode?>(null)
     private val _previewWindowOverride = MutableStateFlow<Boolean?>(null)
@@ -275,7 +244,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val selectedFontId: StateFlow<String> = fontRepository.selectedFontId
     val fontImportProgress: StateFlow<FontImportProgress> = fontRepository.importProgress
     val fontImportHistory: StateFlow<List<ImportHistoryEntry>> = fontRepository.importHistory
-    val xmlEffects: StateFlow<List<XmlEffectDefinition>> = xmlEffectRepository.effects
 
     private val _document = MutableStateFlow(ProjectDocument())
     val document: StateFlow<ProjectDocument> = _document.asStateFlow()
@@ -370,39 +338,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _activeOutlineDetailMode = MutableStateFlow<LayerAccentMode?>(null)
     val activeOutlineDetailMode: StateFlow<LayerAccentMode?> = _activeOutlineDetailMode.asStateFlow()
 
-    private val _activeXmlEffectFileName = MutableStateFlow<String?>(null)
-    val activeXmlEffectFileName: StateFlow<String?> = _activeXmlEffectFileName.asStateFlow()
-
-    val activeXmlEffectDefinition: StateFlow<XmlEffectDefinition?> = combine(
-        xmlEffects,
-        _activeXmlEffectFileName
-    ) { list, fname ->
-        fname?.let { target -> list.firstOrNull { it.fileName.equals(target, ignoreCase = true) } }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    private val _outlineDraftXmlEffects = MutableStateFlow<Map<String, List<AppliedXmlEffect>>>(emptyMap())
-    val outlineDraftXmlEffects: StateFlow<Map<String, List<AppliedXmlEffect>>> = _outlineDraftXmlEffects.asStateFlow()
-
-    private val _xmlEffectDiagnostics = MutableStateFlow<Map<String, String>>(emptyMap())
-    val xmlEffectDiagnostics: StateFlow<Map<String, String>> = _xmlEffectDiagnostics.asStateFlow()
-
-    private var activeXmlColorParamTarget: Pair<String, String>? = null
-
     private val _canvasViewportSizePx = MutableStateFlow(360f to 640f)
     val canvasViewportSizePx: StateFlow<Pair<Float, Float>> = _canvasViewportSizePx.asStateFlow()
 
     private val _savedMediaItems = MutableStateFlow<List<SavedMediaItem>>(emptyList())
     val savedMediaItems: StateFlow<List<SavedMediaItem>> = _savedMediaItems.asStateFlow()
-
-    private val _universalImportState = MutableStateFlow(UniversalImportUiState())
-    val universalImportState: StateFlow<UniversalImportUiState> = _universalImportState.asStateFlow()
-
-    private val cachedScanHistory = MutableStateFlow<List<ImportableFileItem>>(emptyList())
-
-    private val _allFilesAccessState = MutableStateFlow(AllFilesAccessUiState())
-    val allFilesAccessState: StateFlow<AllFilesAccessUiState> = _allFilesAccessState.asStateFlow()
-
-    private var universalScanJob: Job? = null
 
     private val _drawState = MutableStateFlow(DrawToolState())
     val drawState: StateFlow<DrawToolState> = _drawState.asStateFlow()
@@ -463,7 +403,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     init {
-        evaluateAllFilesAccessOnLaunch()
+        runCatching { EffectRegistry.init(context) }
         viewModelScope.launch {
             fontRepository.initialize()
             val savedSettings = settingsRepository.settingsFlow.first()
@@ -479,40 +419,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             syncPinnedFonts()
             refreshDiagnostics(includeDetails = false)
             refreshSavedMedia()
-            pruneDirectRunCacheDirs()
-            loadSavedScanHistoryFromDisk()
-        }
-    }
-
-    private suspend fun pruneDirectRunCacheDirs() = withContext(Dispatchers.IO) {
-        runCatching {
-            context.cacheDir.listFiles()?.forEach { child ->
-                if (child.isDirectory &&
-                    (child.name.startsWith("direct_zip_") || child.name.startsWith("direct_uri_"))
-                ) {
-                    child.deleteRecursively()
-                }
-            }
-        }
-    }
-
-    private suspend fun loadSavedScanHistoryFromDisk() {
-        val saved = withContext(Dispatchers.IO) {
-            runCatching { scanHistoryRepository.loadSavedHistory() }.getOrElse { emptyList() }
-        }
-        cachedScanHistory.value = saved
-        if (saved.isNotEmpty()) {
-            val current = _universalImportState.value
-            val snap = universalStorageBrowser.buildSnapshotFromItems(
-                items = saved,
-                sortOrder = current.sortOrder,
-                importContext = current.context,
-                isAllFilesAccessGranted = current.isAllFilesAccessGranted
-            )
-            _universalImportState.value = current.copy(
-                archiveItems = snap.archives,
-                fontItems = snap.fonts
-            )
         }
     }
 
@@ -765,11 +671,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _eyedropperTarget.value = target
     }
 
-    fun startXmlColorEyedropper(effectName: String, paramId: String) {
-        activeXmlColorParamTarget = effectName to paramId
-        _eyedropperTarget.value = EyedropperTarget.XML_EFFECT_COLOR
-    }
-
     fun applyEyedropperColor(argbInt: Int) {
         val opaqueLong = (argbInt.toLong() and 0xFFFFFFFFL) or 0xFF000000L
         val currentTarget = _eyedropperTarget.value
@@ -815,18 +716,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     updateSelectedLayerEffectStyle({ eff -> eff.copy(accent = updateAccentColor(eff.accent)) })
                 }
-            }
-            EyedropperTarget.XML_EFFECT_COLOR -> {
-                val targetPair = activeXmlColorParamTarget
-                if (selId != null && targetPair != null) {
-                    updateDraftXmlEffectParam(
-                        layerId = selId,
-                        effectName = targetPair.first,
-                        paramId = targetPair.second,
-                        value = XmlEffectDefinition.formatArgbHex(opaqueLong)
-                    )
-                }
-                activeXmlColorParamTarget = null
             }
             EyedropperTarget.NONE -> Unit
         }
@@ -959,9 +848,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeToolDrawer.value = ToolDrawerTab.NONE
         resetActiveDrawSession()
         _outlineDraftAccents.value = emptyMap()
-        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
@@ -1002,9 +889,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _activeToolDrawer.value = ToolDrawerTab.NONE
         resetActiveDrawSession()
         _outlineDraftAccents.value = emptyMap()
-        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         _isEditingFillMedia.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
         _draftText.value = ""
@@ -1173,9 +1058,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _canRedo.value = redoStack.isNotEmpty()
         _document.value = prev
         _outlineDraftAccents.value = emptyMap()
-        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         if (_activeToolDrawer.value == ToolDrawerTab.DRAW) {
             syncActiveDrawingBitmapFromDocument()
         }
@@ -1192,9 +1075,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _canRedo.value = redoStack.isNotEmpty()
         _document.value = next
         _outlineDraftAccents.value = emptyMap()
-        _outlineDraftXmlEffects.value = emptyMap()
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         if (_activeToolDrawer.value == ToolDrawerTab.DRAW) {
             syncActiveDrawingBitmapFromDocument()
         }
@@ -1208,7 +1089,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _isEditingFillMedia.value = false
         if (layerId != _document.value.selectedLayerId) {
             _activeOutlineDetailMode.value = null
-            _activeXmlEffectFileName.value = null
         }
         if (layerId == null) {
             if (_activeToolDrawer.value == ToolDrawerTab.THREE_D ||
@@ -1270,7 +1150,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (previousSelectedId != layerId) {
             _isEditingFillMedia.value = false
             _activeOutlineDetailMode.value = null
-            _activeXmlEffectFileName.value = null
             if (_isMultiSelectMode.value) {
                 _isMultiSelectMode.value = false
             }
@@ -2068,7 +1947,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (canon == LayerAccentMode.OUTLINE) {
             if (nextDraft.outlineWidth <= 0.05f) {
-                nextDraft = nextDraft.copy(outlineWidth = 6f)
+                nextDraft = nextDraft.copy(outlineWidth = EffectRegistry.emboss.outline.defaultWidth)
             }
             val repText = representativeTextLayer(currentLayer)
             if (isFirstOutlineOpen &&
@@ -2081,59 +1960,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to nextDraft)
         _activeOutlineDetailMode.value = canon
-        if (_activeXmlEffectFileName.value == null) {
-            _activeXmlEffectFileName.value = xmlEffects.value
-                .firstOrNull { it.builtInOutlineMode == canon }
-                ?.fileName
-        }
-    }
-
-    fun openXmlEffectDetail(layerId: String, effect: XmlEffectDefinition) {
-        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        val builtInMode = effect.builtInOutlineMode
-        if (builtInMode != null) {
-            _activeXmlEffectFileName.value = effect.fileName
-            openOutlineEffectDetail(layerId, builtInMode) { base, _ ->
-                XmlEffectDefinition.applyBuiltInXmlDefaults(effect, base)
-            }
-            return
-        }
-        _activeOutlineDetailMode.value = null
-        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
-        val existing = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
-        val mergedParams = effect.resolveAppliedParams(existing)
-        val updatedEntry = AppliedXmlEffect(
-            effectName = effect.name,
-            enabled = true,
-            params = mergedParams
-        )
-        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + updatedEntry
-        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
-        _activeXmlEffectFileName.value = effect.fileName
-        evaluateXmlEffectDiagnostic(effect, updatedEntry)
-    }
-
-    private fun evaluateXmlEffectDiagnostic(effect: XmlEffectDefinition, applied: AppliedXmlEffect) {
-        if (effect.builtInOutlineMode != null) return
-        val probe = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(Color.WHITE)
-        }
-        val res = XmlEffectRuntimeEngine.executeSingleEffect(probe, applied, effect, effectScale = 1f)
-        if (res.bitmap !== probe && !res.bitmap.isRecycled) res.bitmap.recycle()
-        probe.recycle()
-        val msg = if (res.status == XmlEffectExecutionStatus.UNSUPPORTED || res.status == XmlEffectExecutionStatus.ERROR) {
-            res.diagnosticMessage ?: "Unsupported effect operation"
-        } else null
-        _xmlEffectDiagnostics.value = if (msg != null) {
-            _xmlEffectDiagnostics.value + (effect.fileName to msg)
-        } else {
-            _xmlEffectDiagnostics.value - effect.fileName
-        }
     }
 
     fun closeOutlineEffectDetail() {
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
     }
 
     fun toggleOutlineEffectOpacity(layerId: String, mode: LayerAccentMode) {
@@ -2145,7 +1975,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val nextEnabled = !baseDraft.isEffectActive(canon)
         var updatedDraft = baseDraft.withEffectEnabled(canon, nextEnabled).copy(mode = canon)
         if (nextEnabled && canon == LayerAccentMode.OUTLINE && updatedDraft.outlineWidth <= 0.05f) {
-            updatedDraft = updatedDraft.copy(outlineWidth = 6f)
+            updatedDraft = updatedDraft.copy(outlineWidth = EffectRegistry.emboss.outline.defaultWidth)
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to updatedDraft)
         if (!nextEnabled && currentAccent.isEffectActive(canon)) {
@@ -2157,45 +1987,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 effectStyle = layer.effectStyle.copy(
                                     accent = layer.effectStyle.accent.withEffectEnabled(canon, false)
                                 )
-                            )
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    fun toggleXmlEffectOpacity(layerId: String, effect: XmlEffectDefinition) {
-        val builtInMode = effect.builtInOutlineMode
-        if (builtInMode != null) {
-            toggleOutlineEffectOpacity(layerId, builtInMode)
-            return
-        }
-        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        val committed = representativeXmlEffects(currentLayer)
-        val baseList = _outlineDraftXmlEffects.value[layerId] ?: committed
-        val existing = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
-        val nextEnabled = !(existing?.enabled ?: false)
-        val updatedEntry = AppliedXmlEffect(
-            effectName = effect.name,
-            enabled = nextEnabled,
-            params = effect.resolveAppliedParams(existing)
-        )
-        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + updatedEntry
-        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
-        val wasCommittedActive = committed.any { it.effectName.equals(effect.name, ignoreCase = true) && it.enabled }
-        if (!nextEnabled && wasCommittedActive) {
-            commitChange { doc ->
-                doc.copy(
-                    layers = mapLayerRecursive(doc.layers, layerId) { target ->
-                        mapLeafLayersWithinTarget(target) { layer ->
-                            val updatedLayerXmls = layer.xmlEffects.map { item ->
-                                if (item.effectName.equals(effect.name, ignoreCase = true)) {
-                                    item.copy(enabled = false)
-                                } else item
-                            }
-                            layer.withFilterStyle(
-                                effectStyle = layer.effectStyle.copy(xmlEffects = updatedLayerXmls)
                             )
                         }
                     }
@@ -2223,137 +2014,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to draft)
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
-    }
-
-    fun applyXmlEffect(layerId: String, effect: XmlEffectDefinition) {
-        val builtInMode = effect.builtInOutlineMode
-        if (builtInMode != null) {
-            applyOutlineDraftEffect(layerId, builtInMode)
-            return
-        }
-        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
-        val draftItem = baseList.firstOrNull { it.effectName.equals(effect.name, ignoreCase = true) }
-            ?: AppliedXmlEffect(
-                effectName = effect.name,
-                enabled = true,
-                params = effect.defaultParamValues()
-            )
-        commitChange { doc ->
-            doc.copy(
-                layers = mapLayerRecursive(doc.layers, layerId) { target ->
-                    mapLeafLayersWithinTarget(target) { layer ->
-                        val nextXmls = layer.xmlEffects.filterNot {
-                            it.effectName.equals(effect.name, ignoreCase = true)
-                        } + draftItem
-                        layer.withFilterStyle(
-                            effectStyle = layer.effectStyle.copy(xmlEffects = nextXmls)
-                        )
-                    }
-                }
-            )
-        }
-        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to baseList)
-        _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
-    }
-
-    fun updateDraftXmlEffectParam(
-        layerId: String,
-        effectName: String,
-        paramId: String,
-        value: String
-    ) {
-        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        val def = xmlEffectRepository.findByName(effectName)
-        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
-        val existing = baseList.firstOrNull { it.effectName.equals(effectName, ignoreCase = true) }
-        val merged = (def?.resolveAppliedParams(existing) ?: existing?.params.orEmpty()).toMutableMap()
-        merged[paramId] = value
-        val updated = AppliedXmlEffect(
-            effectName = existing?.effectName ?: (def?.name ?: effectName),
-            enabled = existing?.enabled ?: true,
-            params = merged
-        )
-        val nextList = baseList.filterNot { it.effectName.equals(effectName, ignoreCase = true) } + updated
-        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
-    }
-
-    fun resetDraftXmlEffect(layerId: String, effect: XmlEffectDefinition) {
-        val currentLayer = findLayerRecursive(_document.value.layers, layerId) ?: return
-        val baseList = _outlineDraftXmlEffects.value[layerId] ?: representativeXmlEffects(currentLayer)
-        val resetEntry = AppliedXmlEffect(
-            effectName = effect.name,
-            enabled = true,
-            params = effect.defaultParamValues()
-        )
-        val nextList = baseList.filterNot { it.effectName.equals(effect.name, ignoreCase = true) } + resetEntry
-        _outlineDraftXmlEffects.value = _outlineDraftXmlEffects.value + (layerId to nextList)
-    }
-
-    fun importXmlEffectsFromUris(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            val res = xmlEffectRepository.importFromUris(uris, targetTab = "Outline")
-            val msg = buildString {
-                if (res.importedEffects.isNotEmpty()) {
-                    append("Imported ${res.importedEffects.size} effect(s)")
-                    if (res.importedThumbnailFiles.isNotEmpty()) {
-                        append(" & ${res.importedThumbnailFiles.size} thumbnail(s)")
-                    }
-                } else if (res.importedThumbnailFiles.isNotEmpty()) {
-                    append("Imported ${res.importedThumbnailFiles.size} PNG thumbnail(s)")
-                }
-                if (res.errors.isNotEmpty()) {
-                    if (isNotEmpty()) append(" • ")
-                    append(res.errors.first())
-                }
-            }.ifBlank { "No valid XML effects or PNG thumbnails imported." }
-            _statusBanner.value = msg
-        }
-    }
-
-    fun attachXmlEffectThumbnailFromUri(effect: XmlEffectDefinition, uri: Uri) {
-        viewModelScope.launch {
-            val ok = xmlEffectRepository.attachThumbnailFromUri(effect, uri)
-            _statusBanner.value = if (ok) {
-                "Updated thumbnail for ${effect.name}"
-            } else {
-                "Could not update thumbnail for ${effect.name}"
-            }
-        }
-    }
-
-    fun deleteImportedXmlEffect(effect: XmlEffectDefinition) {
-        viewModelScope.launch {
-            if (_activeXmlEffectFileName.value.equals(effect.fileName, ignoreCase = true)) {
-                _activeXmlEffectFileName.value = null
-            }
-            val deleted = xmlEffectRepository.deleteImportedEffect(effect)
-            if (deleted) {
-                commitChange { doc ->
-                    doc.copy(
-                        layers = doc.layers.map { target ->
-                            mapLeafLayersWithinTarget(target) { layer ->
-                                val filtered = layer.xmlEffects.filterNot {
-                                    it.effectName.equals(effect.name, ignoreCase = true)
-                                }
-                                if (filtered.size == layer.xmlEffects.size) layer
-                                else layer.withFilterStyle(effectStyle = layer.effectStyle.copy(xmlEffects = filtered))
-                            }
-                        }
-                    )
-                }
-                _statusBanner.value = "Removed imported effect '${effect.name}'"
-            }
-        }
-    }
-
-    fun refreshXmlEffects() {
-        viewModelScope.launch {
-            xmlEffectRepository.reloadLibrary()
-        }
     }
 
     fun updateOutlineDraft(
@@ -2382,7 +2042,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _outlineDraftAccents.value = _outlineDraftAccents.value + (layerId to draft)
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
     }
 
     fun setSelectedLayerFillColor(colorArgb: Long?, transient: Boolean = false) {
@@ -3532,764 +3191,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // =========================================================================
-    // ANDROID 16 ALL FILES ACCESS & UNIVERSAL IN-APP IMPORT SYSTEM
-    // =========================================================================
-
-    fun evaluateAllFilesAccessOnLaunch() {
-        val granted = allFilesAccessChecker()
-        val promptedOnce = storagePrefs.getBoolean(KEY_ALL_FILES_PROMPTED_ONCE, false)
-        val wasGrantedBefore = storagePrefs.getBoolean(KEY_ALL_FILES_WAS_GRANTED, false)
-        if (granted) {
-            storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, true).apply()
-            _allFilesAccessState.value = AllFilesAccessUiState(
-                isGranted = true,
-                shouldShowPromptDialog = false,
-                isRevokedNotice = false
-            )
-        } else if (wasGrantedBefore) {
-            storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, false).apply()
-            _allFilesAccessState.value = AllFilesAccessUiState(
-                isGranted = false,
-                shouldShowPromptDialog = true,
-                isRevokedNotice = true
-            )
-        } else if (!promptedOnce) {
-            _allFilesAccessState.value = AllFilesAccessUiState(
-                isGranted = false,
-                shouldShowPromptDialog = true,
-                isRevokedNotice = false
-            )
-        } else {
-            _allFilesAccessState.value = AllFilesAccessUiState(
-                isGranted = false,
-                shouldShowPromptDialog = false,
-                isRevokedNotice = false
-            )
-        }
-        _universalImportState.value = _universalImportState.value.copy(
-            isAllFilesAccessGranted = granted
-        )
-    }
-
-    fun recheckAllFilesAccessPermission() {
-        val granted = allFilesAccessChecker()
-        val prevState = _allFilesAccessState.value
-        val wasGranted = prevState.isGranted || storagePrefs.getBoolean(KEY_ALL_FILES_WAS_GRANTED, false)
-
-        if (granted) {
-            storagePrefs.edit()
-                .putBoolean(KEY_ALL_FILES_WAS_GRANTED, true)
-                .putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true)
-                .apply()
-            _allFilesAccessState.value = AllFilesAccessUiState(
-                isGranted = true,
-                shouldShowPromptDialog = false,
-                isRevokedNotice = false
-            )
-            _universalImportState.value = _universalImportState.value.copy(
-                isAllFilesAccessGranted = true
-            )
-            if (_universalImportState.value.isVisible) {
-                refreshUniversalImportBrowser()
-            }
-        } else {
-            if (wasGranted) {
-                storagePrefs.edit().putBoolean(KEY_ALL_FILES_WAS_GRANTED, false).apply()
-                _allFilesAccessState.value = AllFilesAccessUiState(
-                    isGranted = false,
-                    shouldShowPromptDialog = true,
-                    isRevokedNotice = true
-                )
-            } else {
-                _allFilesAccessState.value = prevState.copy(isGranted = false)
-            }
-            _universalImportState.value = _universalImportState.value.copy(
-                isAllFilesAccessGranted = false
-            )
-        }
-    }
-
-    fun onAllFilesAccessSettingsLaunched() {
-        storagePrefs.edit().putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true).apply()
-        _allFilesAccessState.value = _allFilesAccessState.value.copy(
-            shouldShowPromptDialog = false
-        )
-    }
-
-    fun dismissAllFilesAccessPrompt() {
-        storagePrefs.edit().putBoolean(KEY_ALL_FILES_PROMPTED_ONCE, true).apply()
-        _allFilesAccessState.value = _allFilesAccessState.value.copy(
-            shouldShowPromptDialog = false
-        )
-    }
-
-    fun openUniversalImport(importContext: UniversalImportContext = UniversalImportContext.ALL) {
-        val granted = allFilesAccessChecker()
-        val initialTab = when (importContext) {
-            UniversalImportContext.ALL -> UniversalImportTab.ZIP
-            UniversalImportContext.FONTS_ONLY -> UniversalImportTab.TEXT
-        }
-        val currentSortOrder = _universalImportState.value.sortOrder
-        val immediateSnap = universalStorageBrowser.buildSnapshotFromItems(
-            items = cachedScanHistory.value,
-            sortOrder = currentSortOrder,
-            importContext = importContext,
-            isAllFilesAccessGranted = granted
-        )
-        _universalImportState.value = UniversalImportUiState(
-            isVisible = true,
-            context = importContext,
-            activeTab = initialTab,
-            sortOrder = currentSortOrder,
-            isScanning = true,
-            isAllFilesAccessGranted = granted,
-            archiveItems = immediateSnap.archives,
-            fontItems = immediateSnap.fonts,
-            selectedItemIds = emptySet()
-        )
-        loadHistoryAndIncrementalScanIfNeeded()
-    }
-
-    fun closeUniversalImport() {
-        if (_universalImportState.value.isImporting) return
-        _universalImportState.value = _universalImportState.value.copy(
-            isVisible = false,
-            selectedItemIds = emptySet(),
-            statusMessage = null,
-            isErrorStatus = false
-        )
-    }
-
-    fun selectUniversalImportTab(tab: UniversalImportTab) {
-        _universalImportState.value = _universalImportState.value.copy(
-            activeTab = tab,
-            statusMessage = null,
-            isErrorStatus = false
-        )
-    }
-
-    fun setUniversalImportSortOrder(order: ArchiveSortOrder) {
-        val prev = _universalImportState.value
-        if (prev.sortOrder == order) return
-        val reSortedSnap = universalStorageBrowser.buildSnapshotFromItems(
-            items = cachedScanHistory.value,
-            sortOrder = order,
-            importContext = prev.context,
-            isAllFilesAccessGranted = prev.isAllFilesAccessGranted
-        )
-        _universalImportState.value = prev.copy(
-            sortOrder = order,
-            archiveItems = reSortedSnap.archives,
-            fontItems = reSortedSnap.fonts,
-            statusMessage = null,
-            isErrorStatus = false
-        )
-    }
-
-    private fun loadHistoryAndIncrementalScanIfNeeded() {
-        universalScanJob?.cancel()
-        universalScanJob = viewModelScope.launch {
-            val (savedHistory, meta) = withContext(Dispatchers.IO) {
-                val history = scanHistoryRepository.loadSavedHistory()
-                val scanMeta = scanHistoryRepository.getScanMetadata()
-                history to scanMeta
-            }
-
-            cachedScanHistory.value = savedHistory
-            val latestStateAfterLoad = _universalImportState.value
-            val savedSnap = universalStorageBrowser.buildSnapshotFromItems(
-                items = savedHistory,
-                sortOrder = latestStateAfterLoad.sortOrder,
-                importContext = latestStateAfterLoad.context,
-                isAllFilesAccessGranted = allFilesAccessChecker()
-            )
-            _universalImportState.value = latestStateAfterLoad.copy(
-                isAllFilesAccessGranted = savedSnap.isAllFilesAccessGranted,
-                archiveItems = savedSnap.archives,
-                fontItems = savedSnap.fonts
-            )
-
-            val needsInitialScan = !meta.hasCompletedInitialScan
-            if (!needsInitialScan) {
-                _universalImportState.value = _universalImportState.value.copy(isScanning = false)
-                return@launch
-            }
-
-            _universalImportState.value = _universalImportState.value.copy(isScanning = true)
-            val scanResult = withContext(Dispatchers.IO) {
-                universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
-            }
-
-            cachedScanHistory.value = scanResult.allItems
-            val currentAfterScan = _universalImportState.value
-            val mergedSnap = universalStorageBrowser.buildSnapshotFromItems(
-                items = scanResult.allItems,
-                sortOrder = currentAfterScan.sortOrder,
-                importContext = currentAfterScan.context,
-                isAllFilesAccessGranted = scanResult.isAllFilesAccessGranted
-            )
-            _universalImportState.value = currentAfterScan.copy(
-                isScanning = false,
-                isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
-                archiveItems = mergedSnap.archives,
-                fontItems = mergedSnap.fonts,
-                grantedSafFolderCount = mergedSnap.grantedSafFolderCount
-            )
-        }
-    }
-
-    fun refreshUniversalImportBrowser() {
-        universalScanJob?.cancel()
-        universalScanJob = viewModelScope.launch {
-            _universalImportState.value = _universalImportState.value.copy(isScanning = true)
-            val scanResult = withContext(Dispatchers.IO) {
-                val meta = scanHistoryRepository.getScanMetadata()
-                if (!meta.hasCompletedInitialScan) {
-                    universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
-                } else {
-                    universalStorageBrowser.scanIncrementalAndMerge(scanHistoryRepository)
-                }
-            }
-            cachedScanHistory.value = scanResult.allItems
-            val currentState = _universalImportState.value
-            val mergedSnap = universalStorageBrowser.buildSnapshotFromItems(
-                items = scanResult.allItems,
-                sortOrder = currentState.sortOrder,
-                importContext = currentState.context,
-                isAllFilesAccessGranted = scanResult.isAllFilesAccessGranted
-            )
-            _universalImportState.value = currentState.copy(
-                isScanning = false,
-                isAllFilesAccessGranted = mergedSnap.isAllFilesAccessGranted,
-                archiveItems = mergedSnap.archives,
-                fontItems = mergedSnap.fonts,
-                grantedSafFolderCount = mergedSnap.grantedSafFolderCount
-            )
-        }
-    }
-
-    fun clearUniversalImportStatus() {
-        _universalImportState.value = _universalImportState.value.copy(
-            statusMessage = null,
-            isErrorStatus = false
-        )
-    }
-
-    fun toggleUniversalSelection(itemId: String) {
-        val prev = _universalImportState.value
-        val next = if (itemId in prev.selectedItemIds) {
-            prev.selectedItemIds - itemId
-        } else {
-            prev.selectedItemIds + itemId
-        }
-        _universalImportState.value = prev.copy(
-            selectedItemIds = next,
-            statusMessage = null,
-            isErrorStatus = false
-        )
-    }
-
-    fun selectAllUniversalItems(items: List<ImportableFileItem>) {
-        val prev = _universalImportState.value
-        val itemIds = items.map { it.id }.toSet()
-        val allSelected = itemIds.isNotEmpty() && itemIds.all { it in prev.selectedItemIds }
-        val next = if (allSelected) {
-            prev.selectedItemIds - itemIds
-        } else {
-            prev.selectedItemIds + itemIds
-        }
-        _universalImportState.value = prev.copy(selectedItemIds = next)
-    }
-
-    fun clearUniversalSelection() {
-        _universalImportState.value = _universalImportState.value.copy(selectedItemIds = emptySet())
-    }
-
-    fun importUniversalItem(item: ImportableFileItem) {
-        directRunUniversalItem(item)
-    }
-
-    fun directRunUniversalItem(item: ImportableFileItem) {
-        val currentState = _universalImportState.value
-        if (currentState.isImporting) return
-        val importContext = currentState.context
-        viewModelScope.launch {
-            _universalImportState.value = _universalImportState.value.copy(
-                isImporting = true,
-                importingFileName = item.displayName,
-                statusMessage = null,
-                isErrorStatus = false
-            )
-            val outcome = processDirectRunItem(item, importContext)
-            if (outcome.errorMessage != null) {
-                _statusBanner.value = outcome.errorMessage
-                _universalImportState.value = _universalImportState.value.copy(
-                    isImporting = false,
-                    importingFileName = null,
-                    statusMessage = outcome.errorMessage,
-                    isErrorStatus = true
-                )
-            } else {
-                val msg = if (outcome.fontsLoaded > 0) {
-                    "Loaded ${outcome.fontsLoaded} font(s) directly from ${item.displayName}"
-                } else {
-                    "Loaded ${item.displayName} directly"
-                }
-                _statusBanner.value = msg
-                _universalImportState.value = _universalImportState.value.copy(
-                    isVisible = false,
-                    isImporting = false,
-                    importingFileName = null,
-                    selectedItemIds = emptySet(),
-                    statusMessage = msg,
-                    isErrorStatus = false
-                )
-            }
-        }
-    }
-
-    fun importSelectedUniversalItems() {
-        val state = _universalImportState.value
-        if (state.selectedItemIds.isEmpty() || state.isImporting) return
-        val catalog = LinkedHashMap<String, ImportableFileItem>().apply {
-            state.archiveItems.forEach { put(it.id, it) }
-            state.fontItems.forEach { put(it.id, it) }
-        }
-        val selectedItems = state.selectedItemIds.mapNotNull { catalog[it] }
-        if (selectedItems.isEmpty()) {
-            _universalImportState.value = state.copy(selectedItemIds = emptySet())
-            return
-        }
-        importBatchItems(selectedItems, skippedUnsupportedCount = 0)
-    }
-
     /**
-     * Handles multi-selected URIs from Google's native system file picker (OpenMultipleDocuments).
-     * Strictly filters supported formats (.zip, .ttf) and copies read-only
-     * into app-managed storage without altering original user files.
+     * Handles multi-selected URIs from Android's native system file picker (OpenMultipleDocuments).
+     * Supports multiple individual font files (.ttf, .otf, .ttc, .otc, .woff) and archives
+     * (.zip, .rar, .7z, .tar, .tgz, .tbz2, .txz, .gz, .bz2, .xz) in read-only streaming mode.
      */
     fun importFromSystemFilePickerUris(uris: List<Uri>) {
-        if (uris.isEmpty() || _universalImportState.value.isImporting) return
-        val currentState = _universalImportState.value
-        val importContext = currentState.context
-
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            _universalImportState.value = _universalImportState.value.copy(
-                isImporting = true,
-                importingFileName = "${uris.size} selected file(s)",
-                statusMessage = null,
-                isErrorStatus = false
-            )
-
-            val allowedExts = ImportableFileKind.ALL_ARCHIVE_EXTENSIONS + ImportableFileKind.STRICT_FONT_EXTENSIONS
-            val resolved = withContext(Dispatchers.IO) {
-                var skipped = 0
-                val items = mutableListOf<ImportableFileItem>()
-                uris.forEachIndexed { idx, uri ->
-                    val (displayName, sizeBytes) = resolveUriDisplayNameAndSize(uri, idx)
-                    val ext = displayName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-                    val kind = ImportableFileKind.fromFileName(displayName)
-                    if (kind == null || ext !in allowedExts) {
-                        skipped++
-                    } else {
-                        items.add(
-                            ImportableFileItem(
-                                id = "picker:${uri}_$idx",
-                                displayName = displayName,
-                                kind = kind,
-                                sizeBytes = sizeBytes,
-                                modifiedAtMillis = System.currentTimeMillis(),
-                                parentDisplayPath = "System Picker",
-                                contentUriString = uri.toString()
-                            )
-                        )
-                    }
-                }
-                items to skipped
+            fontRepository.importAnyFontOrArchiveUris(uris)
+            val progress = fontRepository.importProgress.value
+            val newlyImported = progress.results.mapNotNull { it.fontMetadata }
+            newlyImported.firstOrNull { !it.hasEmojiAndColorGraphics() }?.let { regularFont ->
+                applyFontGloballyAndToSelection(regularFont.id)
+            } ?: newlyImported.firstOrNull()?.let { firstFont ->
+                applyFontGloballyAndToSelection(firstFont.id)
             }
-
-            if (resolved.first.isEmpty()) {
-                val allowedLabel = ".ttf, .zip"
-                val err = "No supported files ($allowedLabel) in selection."
-                _universalImportState.value = _universalImportState.value.copy(
-                    isImporting = false,
-                    importingFileName = null,
-                    statusMessage = err,
-                    isErrorStatus = true
-                )
-                return@launch
-            }
-
-            executeBatchImportInternal(
-                items = resolved.first,
-                importContext = importContext,
-                skippedUnsupportedCount = resolved.second
-            )
-        }
-    }
-
-    private fun importBatchItems(items: List<ImportableFileItem>, skippedUnsupportedCount: Int) {
-        val currentState = _universalImportState.value
-        if (currentState.isImporting || items.isEmpty()) return
-        val importContext = currentState.context
-        viewModelScope.launch {
-            executeBatchImportInternal(
-                items = items,
-                importContext = importContext,
-                skippedUnsupportedCount = skippedUnsupportedCount
-            )
-        }
-    }
-
-    private suspend fun executeBatchImportInternal(
-        items: List<ImportableFileItem>,
-        importContext: UniversalImportContext,
-        skippedUnsupportedCount: Int
-    ) {
-        var totalFontsImported = 0
-        var totalDuplicateFonts = 0
-        val errorMessages = mutableListOf<String>()
-
-        for ((index, item) in items.withIndex()) {
-            _universalImportState.value = _universalImportState.value.copy(
-                isImporting = true,
-                importingFileName = if (items.size > 1) {
-                    "${item.displayName} (${index + 1}/${items.size})"
-                } else {
-                    item.displayName
-                },
-                statusMessage = null,
-                isErrorStatus = false
-            )
-            val outcome = processSingleImportableItem(item, importContext)
-            totalFontsImported += outcome.fontsImported
-            totalDuplicateFonts += outcome.duplicateFonts
-            outcome.errorMessage?.let { errorMessages.add(it) }
-        }
-
-        val importedParts = buildList {
-            if (totalFontsImported > 0) add("$totalFontsImported font(s)")
-        }
-
-        if (importedParts.isNotEmpty()) {
-            val baseMsg = if (items.size == 1) {
-                "Imported ${importedParts.joinToString(" & ")} from ${items.first().displayName}"
-            } else {
-                "Imported ${importedParts.joinToString(" & ")} from ${items.size} file(s)"
-            }
-            val fullMsg = if (skippedUnsupportedCount > 0) {
-                "$baseMsg ($skippedUnsupportedCount unsupported skipped)"
-            } else {
-                baseMsg
-            }
-            _statusBanner.value = fullMsg
-            _universalImportState.value = _universalImportState.value.copy(
-                isVisible = false,
-                isImporting = false,
-                importingFileName = null,
-                selectedItemIds = emptySet(),
-                statusMessage = fullMsg,
-                isErrorStatus = false
-            )
-        } else if (totalDuplicateFonts > 0 && errorMessages.isEmpty()) {
-            val msg = if (items.size == 1) {
-                "${items.first().displayName} is already in your library."
-            } else {
-                "Selected fonts are already in your library."
-            }
-            _statusBanner.value = msg
-            _universalImportState.value = _universalImportState.value.copy(
-                isImporting = false,
-                importingFileName = null,
-                selectedItemIds = emptySet(),
-                statusMessage = msg,
-                isErrorStatus = false
-            )
-        } else {
-            val err = errorMessages.firstOrNull()
-                ?: "No compatible resources found in selection."
-            _universalImportState.value = _universalImportState.value.copy(
-                isImporting = false,
-                importingFileName = null,
-                statusMessage = err,
-                isErrorStatus = true
-            )
-        }
-    }
-
-    private data class DirectRunOutcome(
-        val fontsLoaded: Int = 0,
-        val errorMessage: String? = null
-    )
-
-    private sealed interface VerifiedSource {
-        data class LocalFile(val file: File) : VerifiedSource
-        data class ContentUri(val uri: Uri) : VerifiedSource
-        data object Unavailable : VerifiedSource
-    }
-
-    private suspend fun verifyImportableFileAvailable(item: ImportableFileItem): VerifiedSource =
-        withContext(Dispatchers.IO) {
-            val rawPath = item.filePath?.takeIf { it.isNotBlank() }
-            if (rawPath != null) {
-                val file = File(rawPath)
-                if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
-                    return@withContext VerifiedSource.Unavailable
-                }
-                val canStreamRead = runCatching {
-                    java.io.FileInputStream(file).use { it.read() != -1 }
-                }.getOrDefault(false)
-                if (!canStreamRead) {
-                    return@withContext VerifiedSource.Unavailable
-                }
-                return@withContext VerifiedSource.LocalFile(file)
-            }
-
-            val rawUri = item.contentUriString?.takeIf { it.isNotBlank() }
-                ?: return@withContext VerifiedSource.Unavailable
-            val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull()
-                ?: return@withContext VerifiedSource.Unavailable
-            val readable = runCatching {
-                context.contentResolver.openInputStream(parsedUri)?.use { inp ->
-                    inp.read() != -1
-                } ?: false
-            }.getOrDefault(false)
-            if (readable) VerifiedSource.ContentUri(parsedUri) else VerifiedSource.Unavailable
-        }
-
-    private suspend fun processDirectRunItem(
-        item: ImportableFileItem,
-        importContext: UniversalImportContext
-    ): DirectRunOutcome {
-        return try {
-            val verified = verifyImportableFileAvailable(item)
-            if (verified is VerifiedSource.Unavailable) {
-                return DirectRunOutcome(errorMessage = "Not available in device")
-            }
-
-            when {
-                item.kind.isArchive -> {
-                    val sourceFile = (verified as? VerifiedSource.LocalFile)?.file
-                    val archiveStamp = sourceFile?.lastModified() ?: item.modifiedAtMillis
-                    val archiveKey = "${(sourceFile?.absolutePath ?: item.id).hashCode().toUInt().toString(16)}_${archiveStamp}_${importContext.name}"
-                    val directZipRoot = File(context.cacheDir, "direct_zip_$archiveKey")
-                    val cachedFontsDir = File(directZipRoot, "fonts")
-                    val alreadyExtracted = directZipRoot.exists() &&
-                        (cachedFontsDir.listFiles()?.isNotEmpty() == true)
-
-                    val outcome = if (alreadyExtracted) {
-                        val existingFonts = cachedFontsDir.walkTopDown()
-                            .filter { it.isFile && it.extension.lowercase(java.util.Locale.ROOT) in ImportableFileKind.STRICT_FONT_EXTENSIONS }
-                            .map { f ->
-                                com.example.importer.ExtractedArchiveCandidate(
-                                    relativePath = f.relativeTo(cachedFontsDir).path,
-                                    file = f,
-                                    displayName = f.name
-                                )
-                            }
-                            .toList()
-                        com.example.importer.UniversalArchiveExtractionOutcome(
-                            fontCandidates = existingFonts
-                        )
-                    } else {
-                        directZipRoot.mkdirs()
-                        val res = withContext(Dispatchers.IO) {
-                            universalArchiveProcessor.extractArchive(
-                                archiveItem = item,
-                                importContext = importContext,
-                                tempWorkRoot = directZipRoot
-                            )
-                        }
-                        if (res.fontCandidates.isEmpty()) {
-                            runCatching { directZipRoot.deleteRecursively() }
-                        }
-                        res
-                    }
-
-                    var fontsLoadedCount = 0
-                    var firstSelectedFontId: String? = null
-                    for (candidate in outcome.fontCandidates) {
-                        val res = fontRepository.registerDirectFontFromFile(
-                            sourceFile = candidate.file,
-                            originalName = candidate.displayName
-                        )
-                        val meta = res.fontMetadata
-                        if (meta != null) {
-                            fontsLoadedCount++
-                            if (!meta.hasEmojiAndColorGraphics()) {
-                                if (firstSelectedFontId == null) firstSelectedFontId = meta.id
-                            } else if (firstSelectedFontId == null) {
-                                firstSelectedFontId = meta.id
-                            }
-                            if (meta.hasEmojiAndColorGraphics() && _document.value.appEmojiFontId == null) {
-                                setAppEmojiFont(meta.id)
-                            }
-                        }
-                    }
-                    firstSelectedFontId?.let { applyFontGloballyAndToSelection(it) }
-
-                    val err = if (fontsLoadedCount == 0) {
-                        outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
-                    } else null
-                    DirectRunOutcome(
-                        fontsLoaded = fontsLoadedCount,
-                        errorMessage = err
-                    )
-                }
-
-                item.kind.isFont -> {
-                    val res = when (verified) {
-                        is VerifiedSource.LocalFile ->
-                            fontRepository.registerDirectFontFromFile(verified.file, item.displayName)
-                        is VerifiedSource.ContentUri ->
-                            fontRepository.registerDirectFontFromUri(verified.uri, item.displayName)
-                        VerifiedSource.Unavailable ->
-                            return DirectRunOutcome(errorMessage = "Not available in device")
-                    }
-                    val meta = res.fontMetadata
-                    if (meta == null) {
-                        return DirectRunOutcome(errorMessage = res.message)
-                    }
-                    applyFontGloballyAndToSelection(meta.id)
-                    if (meta.hasEmojiAndColorGraphics() && _document.value.appEmojiFontId == null) {
-                        setAppEmojiFont(meta.id)
-                    }
-                    DirectRunOutcome(fontsLoaded = 1)
-                }
-
-                else -> DirectRunOutcome(errorMessage = "Unsupported file: ${item.displayName}")
-            }
-        } catch (t: Throwable) {
-            DirectRunOutcome(errorMessage = t.localizedMessage ?: "Failed to open ${item.displayName}")
-        }
-    }
-
-    private data class SingleImportOutcome(
-        val fontsImported: Int = 0,
-        val duplicateFonts: Int = 0,
-        val errorMessage: String? = null
-    )
-
-    private suspend fun processSingleImportableItem(
-        item: ImportableFileItem,
-        importContext: UniversalImportContext
-    ): SingleImportOutcome {
-        return try {
-            val verified = verifyImportableFileAvailable(item)
-            if (verified is VerifiedSource.Unavailable) {
-                return SingleImportOutcome(errorMessage = "Not available in device")
-            }
-            when {
-                item.kind.isArchive -> {
-                    val tempWorkRoot = File(context.cacheDir, "univ_extract_${UUID.randomUUID()}")
-                    tempWorkRoot.mkdirs()
-                    try {
-                        val outcome = withContext(Dispatchers.IO) {
-                            universalArchiveProcessor.extractArchive(
-                                archiveItem = item,
-                                importContext = importContext,
-                                tempWorkRoot = tempWorkRoot
-                            )
-                        }
-
-                        var importedFontsCount = 0
-                        var duplicateFontsCount = 0
-
-                        if (outcome.fontCandidates.isNotEmpty()) {
-                            val fontProgress = fontRepository.importLocalFontCandidates(
-                                candidates = outcome.fontCandidates.map { Triple(it.file, it.displayName, true) },
-                                sourceLabel = "Archive: ${item.displayName}"
-                            )
-                            importedFontsCount = fontProgress.results.count {
-                                it.status == com.example.fonts.FontImportStatus.IMPORTED
-                            }
-                            duplicateFontsCount = fontProgress.results.count {
-                                it.status == com.example.fonts.FontImportStatus.DUPLICATE
-                            }
-                            syncPinnedFonts()
-                            refreshDiagnostics(includeDetails = false)
-                        }
-
-                        val err = if (importedFontsCount == 0 && duplicateFontsCount == 0) {
-                            outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
-                        } else {
-                            null
-                        }
-                        SingleImportOutcome(
-                            fontsImported = importedFontsCount,
-                            duplicateFonts = duplicateFontsCount,
-                            errorMessage = err
-                        )
-                    } finally {
-                        runCatching { tempWorkRoot.deleteRecursively() }
-                    }
-                }
-
-                item.kind.isFont -> {
-                    val progress = when (verified) {
-                        is VerifiedSource.LocalFile -> fontRepository.importLocalFontCandidates(
-                            candidates = listOf(Triple(verified.file, item.displayName, false)),
-                            sourceLabel = "Font: ${item.displayName}"
-                        )
-                        is VerifiedSource.ContentUri ->
-                            fontRepository.importStrictFontUri(verified.uri, item.displayName)
-                        VerifiedSource.Unavailable -> null
-                    }
-                    syncPinnedFonts()
-                    refreshDiagnostics(includeDetails = false)
-                    val importedCount = progress?.results?.count {
-                        it.status == com.example.fonts.FontImportStatus.IMPORTED
-                    } ?: 0
-                    val dupCount = progress?.results?.count {
-                        it.status == com.example.fonts.FontImportStatus.DUPLICATE
-                    } ?: 0
-                    val err = if (importedCount == 0 && dupCount == 0) {
-                        progress?.results?.firstOrNull()?.message
-                            ?: progress?.summaryMessage
-                            ?: "Could not import ${item.displayName}."
-                    } else null
-                    SingleImportOutcome(
-                        fontsImported = importedCount,
-                        duplicateFonts = dupCount,
-                        errorMessage = err
-                    )
-                }
-
-                else -> SingleImportOutcome(errorMessage = "Unsupported file: ${item.displayName}")
-            }
-        } catch (t: Throwable) {
-            SingleImportOutcome(errorMessage = t.localizedMessage ?: "Failed to import ${item.displayName}")
-        }
-    }
-
-    private fun resolveUriDisplayNameAndSize(uri: Uri, fallbackIndex: Int): Pair<String, Long> {
-        var name: String? = null
-        var size = 0L
-        runCatching {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        name = cursor.getString(nameIdx)
-                    }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
-                    }
+            newlyImported.firstOrNull { it.hasEmojiAndColorGraphics() }?.let { emojiFont ->
+                if (_document.value.appEmojiFontId == null) {
+                    setAppEmojiFont(emojiFont.id)
                 }
             }
+            syncPinnedFonts()
+            refreshDiagnostics(includeDetails = false)
+            progress.summaryMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                _statusBanner.value = msg
+            }
         }
-        if (name.isNullOrBlank()) {
-            name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file_$fallbackIndex"
-        }
-        return name!! to size
     }
 
     // =========================================================================
@@ -4307,7 +3235,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -4753,7 +3680,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -5734,7 +4660,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         _isEditingFillMedia.value = false
         _activeOutlineDetailMode.value = null
-        _activeXmlEffectFileName.value = null
         _showLayersDrawer.value = false
         _showProjectsDrawer.value = false
         _eyedropperTarget.value = EyedropperTarget.NONE
@@ -6248,9 +5173,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
-        private const val KEY_ALL_FILES_PROMPTED_ONCE = "all_files_prompted_once"
-        private const val KEY_ALL_FILES_WAS_GRANTED = "all_files_was_granted"
-
         fun isLayerOrAncestorLocked(layers: List<EditorLayer>, id: String?): Boolean {
             if (id == null) return false
             for (layer in layers) {
@@ -6322,12 +5244,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             null -> LayerAccentStyle()
             is GroupLayer -> collectLeafLayers(layer).firstOrNull()?.effectStyle?.accent ?: layer.effectStyle.accent
             else -> layer.effectStyle.accent
-        }
-
-        fun representativeXmlEffects(layer: EditorLayer?): List<AppliedXmlEffect> = when (layer) {
-            null -> emptyList()
-            is GroupLayer -> collectLeafLayers(layer).firstOrNull()?.effectStyle?.xmlEffects ?: layer.effectStyle.xmlEffects
-            else -> layer.effectStyle.xmlEffects
         }
 
         fun representativeFillStyle(layer: EditorLayer?): LayerFillStyle = when (layer) {

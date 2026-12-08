@@ -5,9 +5,6 @@
     <!-- Normal install-time permission for HTTPS web companion support -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
 
     <!-- Multi-device availability declarations (Play Console requirement: required="false") -->
     <uses-feature

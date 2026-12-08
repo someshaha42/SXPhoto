@@ -174,7 +174,8 @@ android {
   }
   sourceSets {
     getByName("main") {
-      assets.srcDir("${rootDir}/Effect/assets")
+      kotlin.directories.add("${rootDir}/effects/engine")
+      assets.directories.add("${rootDir}/effects")
     }
   }
 }

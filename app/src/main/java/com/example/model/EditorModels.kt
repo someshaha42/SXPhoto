@@ -363,14 +363,46 @@ data class LayerAccentStyle(
         LayerAccentMode.SHADOW -> copy(shadowEnabled = enabled)
     }
 
+    fun isReverseActive(target: LayerAccentMode): Boolean = when (canonicalMode(target)) {
+        LayerAccentMode.OUTLINE -> LayerAccentMode.REVERSE_OUTLINE in enabledEffects || mode == LayerAccentMode.REVERSE_OUTLINE
+        LayerAccentMode.BACKGROUND -> LayerAccentMode.REVERSE_BACKGROUND in enabledEffects || mode == LayerAccentMode.REVERSE_BACKGROUND
+        else -> false
+    }
+
+    fun withReverseMode(target: LayerAccentMode, reverse: Boolean): LayerAccentStyle {
+        val canon = canonicalMode(target)
+        val revMode = when (canon) {
+            LayerAccentMode.OUTLINE -> LayerAccentMode.REVERSE_OUTLINE
+            LayerAccentMode.BACKGROUND -> LayerAccentMode.REVERSE_BACKGROUND
+            else -> return this
+        }
+        val active = effectiveEnabledEffects().isNotEmpty() && isEffectActive(canon)
+        val updated = enabledEffects
+            .filterNot { canonicalMode(it) == canon }
+            .toMutableSet()
+        if (active) {
+            updated.add(if (reverse) revMode else canon)
+        }
+        return copy(
+            mode = canon,
+            enabledEffects = updated,
+            configuredEffects = configuredEffects + canon
+        )
+    }
+
     fun withEffectEnabled(target: LayerAccentMode, enabled: Boolean): LayerAccentStyle {
         val canon = canonicalMode(target)
         if (canon == LayerAccentMode.NONE) return this
-        val currentActive = effectiveEnabledEffects().map { canonicalMode(it) }.toMutableSet()
-        if (enabled) {
-            currentActive.add(canon)
+        val preservedMode = if (isReverseActive(canon)) {
+            if (canon == LayerAccentMode.OUTLINE) LayerAccentMode.REVERSE_OUTLINE else LayerAccentMode.REVERSE_BACKGROUND
         } else {
-            currentActive.remove(canon)
+            canon
+        }
+        val currentActive = effectiveEnabledEffects()
+            .filterNot { canonicalMode(it) == canon }
+            .toMutableSet()
+        if (enabled) {
+            currentActive.add(preservedMode)
         }
         return setToggleFlag(canon, enabled).copy(
             enabledEffects = currentActive,
@@ -396,7 +428,7 @@ data class LayerAccentStyle(
         }
         val isFirstOpen = canon !in seedConfigured
         return if (isFirstOpen) {
-            val baseActive = effectiveEnabledEffects().map { canonicalMode(it) }.toMutableSet()
+            val baseActive = effectiveEnabledEffects().toMutableSet()
             baseActive.add(canon)
             initializeDefaults(this).setToggleFlag(canon, true).copy(
                 mode = canon,
@@ -409,7 +441,7 @@ data class LayerAccentStyle(
                 configuredEffects = seedConfigured + canon
             )
             if (canon == LayerAccentMode.OUTLINE && baseReopen.outlineWidth <= 0.05f) {
-                baseReopen.copy(outlineWidth = 6f)
+                baseReopen.copy(outlineWidth = 4f)
             } else {
                 baseReopen
             }
@@ -459,7 +491,21 @@ data class LayerAccentStyle(
             )
             else -> this
         }
-        return copiedParams.withEffectEnabled(canon, source.isEffectActive(canon)).copy(mode = canon)
+        val activeFromSource = source.isEffectActive(canon)
+        val sourceReverse = source.isReverseActive(canon)
+        val withEnabled = copiedParams.withEffectEnabled(canon, activeFromSource)
+        val withReverse = if (canon == LayerAccentMode.OUTLINE || canon == LayerAccentMode.BACKGROUND) {
+            val nextEffects = withEnabled.enabledEffects.filterNot { canonicalMode(it) == canon }.toMutableSet()
+            if (activeFromSource) {
+                nextEffects.add(
+                    if (sourceReverse) {
+                        if (canon == LayerAccentMode.OUTLINE) LayerAccentMode.REVERSE_OUTLINE else LayerAccentMode.REVERSE_BACKGROUND
+                    } else canon
+                )
+            }
+            withEnabled.copy(enabledEffects = nextEffects)
+        } else withEnabled
+        return withReverse.copy(mode = canon)
     }
 
     fun resetEffectTab(
@@ -469,8 +515,10 @@ data class LayerAccentStyle(
         val canon = canonicalMode(tabMode)
         if (canon == LayerAccentMode.NONE) return this
         val wasEnabled = isEffectActive(canon)
-        val baseActive = effectiveEnabledEffects().map { canonicalMode(it) }.toMutableSet()
-        if (wasEnabled) baseActive.add(canon) else baseActive.remove(canon)
+        val baseActive = effectiveEnabledEffects()
+            .filterNot { canonicalMode(it) == canon }
+            .toMutableSet()
+        if (wasEnabled) baseActive.add(canon)
         return applyDefaults(this).setToggleFlag(canon, wasEnabled).copy(
             mode = canon,
             enabledEffects = baseActive,
@@ -478,13 +526,6 @@ data class LayerAccentStyle(
         )
     }
 }
-
-@Serializable
-data class AppliedXmlEffect(
-    val effectName: String,
-    val enabled: Boolean = true,
-    val params: Map<String, String> = emptyMap()
-)
 
 @Serializable
 data class LayerEffectStyle(
@@ -495,14 +536,12 @@ data class LayerEffectStyle(
     val glowSpread: Float = 26f,
     val glowSize: Float = 20f,
     val accent: LayerAccentStyle = LayerAccentStyle(),
-    val preset: TextStylePreset = TextStylePreset.NONE,
-    val xmlEffects: List<AppliedXmlEffect> = emptyList()
+    val preset: TextStylePreset = TextStylePreset.NONE
 ) {
     fun hasEffects(): Boolean = strokeWidth > 0.01f ||
         glowEnabled ||
         accent.isEnabled() ||
-        preset != TextStylePreset.NONE ||
-        xmlEffects.any { it.enabled }
+        preset != TextStylePreset.NONE
 }
 
 @Serializable
@@ -653,9 +692,6 @@ sealed interface EditorLayer {
 
     val effectiveLiveCrop: ImageCropRect
         get() = if (cropEnabled) liveCrop else ImageCropRect()
-
-    val xmlEffects: List<AppliedXmlEffect>
-        get() = effectStyle.xmlEffects
 
     fun withBaseTransform(
         offsetXNorm: Float = this.offsetXNorm,
@@ -821,8 +857,7 @@ data class TextLayer(
     override val fillStyle: LayerFillStyle = LayerFillStyle(),
     override val cropEnabled: Boolean = true,
     override val fitSnapshot: CanvasFitSnapshot? = null,
-    override val eraseMaskUri: String? = null,
-    override val xmlEffects: List<AppliedXmlEffect> = emptyList()
+    override val eraseMaskUri: String? = null
 ) : EditorLayer {
     override val effectStyle: LayerEffectStyle
         get() = LayerEffectStyle(
@@ -833,8 +868,7 @@ data class TextLayer(
             glowSpread = glowSpread,
             glowSize = glowSize,
             accent = accent,
-            preset = preset,
-            xmlEffects = xmlEffects
+            preset = preset
         )
 
     override fun withBaseTransform(
@@ -883,8 +917,7 @@ data class TextLayer(
         glowSpread = effectStyle.glowSpread,
         glowSize = effectStyle.glowSize,
         accent = effectStyle.accent,
-        preset = effectStyle.preset,
-        xmlEffects = effectStyle.xmlEffects
+        preset = effectStyle.preset
     )
 
     override fun withEffectToggles(

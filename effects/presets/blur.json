@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "threeDBlur": {
+    "defaultBlur": 0.0,
+    "minBlur": 0.0,
+    "maxUiBlur": 24.0,
+    "maxRenderBlur": 45.0,
+    "maxClampedBlurPx": 60.0,
+    "shadow3DMinBlur": 3.5,
+    "activeThreshold": 0.5
+  },
+  "reverseBackground": {
+    "cornerSmoothFactor": 0.35,
+    "maxCornerSmoothPx": 24.0,
+    "alphaThresholdSlope": 14.0,
+    "alphaThresholdBias": -1540.0,
+    "smoothActiveThresholdPx": 1.2
+  },
+  "glow": {
+    "spreadMax": 100.0,
+    "sizeMax": 100.0,
+    "padBlurMultiplier": 1.45
+  }
+}

@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -56,7 +55,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,17 +71,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.compat.rememberDeviceEnvironment
 import com.example.data.AppThemeMode
 import com.example.data.ProjectEntity
-import com.example.importer.AllFilesAccessUiState
 import com.example.ui.theme.StudioAtmosphericBackground
 import com.example.ui.theme.StudioAzure
 import com.example.ui.theme.StudioCoral
@@ -93,7 +88,6 @@ import com.example.ui.theme.StudioTeal
 import com.example.ui.theme.glassSurface
 import com.example.ui.theme.neumorphicRaised
 import com.example.ui.theme.neumorphicRecessed
-import com.example.ui.theme.studioTextButtonColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -106,12 +100,8 @@ fun HomeScreen(
     projects: List<ProjectEntity>,
     statusBanner: String? = null,
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
-    allFilesAccessState: AllFilesAccessUiState = AllFilesAccessUiState(isGranted = true),
-    onRequestAllFilesAccess: () -> Unit = {},
-    onDismissAllFilesPrompt: () -> Unit = {},
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onClearBanner: () -> Unit = {},
-    onImportClick: () -> Unit = {},
     onSavedMediaClick: () -> Unit = {},
     onNewProjectClick: () -> Unit,
     onOpenProject: (String) -> Unit,
@@ -300,27 +290,6 @@ fun HomeScreen(
                                             }
                                         }
                                     }
-                                }
-
-                                IconButton(
-                                    onClick = onImportClick,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .minimumInteractiveComponentSize()
-                                        .neumorphicRaised(
-                                            cornerRadius = 999.dp,
-                                            surfaceOverride = style.neuSurface,
-                                            selectedBorderColor = style.glassBorderSubtle,
-                                            borderWidth = 1.dp
-                                        )
-                                        .testTag("home_import_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderOpen,
-                                        contentDescription = "Import",
-                                        tint = style.ink,
-                                        modifier = Modifier.size(20.dp)
-                                    )
                                 }
                             }
                         }
@@ -545,67 +514,6 @@ fun HomeScreen(
                     }
                 }
             }
-        }
-
-        if (allFilesAccessState.shouldShowPromptDialog && !allFilesAccessState.isGranted) {
-            AlertDialog(
-                onDismissRequest = onDismissAllFilesPrompt,
-                containerColor = style.glassFillStrong,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.testTag("all_files_access_dialog"),
-                title = {
-                    Text(
-                        text = stringResource(
-                            if (allFilesAccessState.isRevokedNotice) {
-                                R.string.all_files_dialog_revoked_title
-                            } else {
-                                R.string.all_files_dialog_title
-                            }
-                        ),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = style.ink
-                    )
-                },
-                text = {
-                    Text(
-                        text = stringResource(
-                            if (allFilesAccessState.isRevokedNotice) {
-                                R.string.all_files_dialog_revoked_message
-                            } else {
-                                R.string.all_files_dialog_message
-                            }
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = onRequestAllFilesAccess,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = style.minimalistPrimary,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.testTag("all_files_allow_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.all_files_dialog_allow),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = onDismissAllFilesPrompt,
-                        colors = studioTextButtonColors(),
-                        modifier = Modifier.testTag("all_files_dismiss_button")
-                    ) {
-                        Text(stringResource(R.string.all_files_dialog_not_now))
-                    }
-                }
-            )
         }
     }
 }

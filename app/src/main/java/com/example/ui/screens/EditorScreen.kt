@@ -202,11 +202,9 @@ fun EditorScreen(
     onNavigateBack: () -> Unit,
     onPickFillMediaDirect: () -> Unit = {},
     onPickBackgroundImageDirect: () -> Unit = {},
-    onImportXmlEffectsDirect: () -> Unit = {},
-    onAttachXmlThumbnailDirect: (com.example.effects.XmlEffectDefinition) -> Unit = {},
     onOpenFontLibrary: () -> Unit,
-    onImportFontsClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) },
-    onImportArchiveClick: () -> Unit = { viewModel.openUniversalImport(com.example.importer.UniversalImportContext.FONTS_ONLY) }
+    onImportFontsClick: () -> Unit = {},
+    onImportArchiveClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -241,10 +239,6 @@ fun EditorScreen(
     val isEditingFillMedia by viewModel.isEditingFillMedia.collectAsStateWithLifecycle()
     val outlineDraftAccents by viewModel.outlineDraftAccents.collectAsStateWithLifecycle()
     val activeOutlineDetailMode by viewModel.activeOutlineDetailMode.collectAsStateWithLifecycle()
-    val xmlEffects by viewModel.xmlEffects.collectAsStateWithLifecycle()
-    val activeXmlEffect by viewModel.activeXmlEffectDefinition.collectAsStateWithLifecycle()
-    val outlineDraftXmlEffects by viewModel.outlineDraftXmlEffects.collectAsStateWithLifecycle()
-    val xmlEffectDiagnostics by viewModel.xmlEffectDiagnostics.collectAsStateWithLifecycle()
     val isCreatorViewActive by viewModel.isCreatorViewActive.collectAsStateWithLifecycle()
     val drawState by viewModel.drawState.collectAsStateWithLifecycle()
     val activeDrawingLayerId by viewModel.activeDrawingLayerId.collectAsStateWithLifecycle()
@@ -306,7 +300,7 @@ fun EditorScreen(
             showLayersDrawer -> {
                 viewModel.setShowLayersDrawer(false)
             }
-            activeToolDrawer == ToolDrawerTab.OUTLINE && (activeOutlineDetailMode != null || activeXmlEffect != null) -> {
+            activeToolDrawer == ToolDrawerTab.OUTLINE && activeOutlineDetailMode != null -> {
                 viewModel.closeOutlineEffectDetail()
             }
             activeToolDrawer == ToolDrawerTab.DRAW && drawState.activePopup != DrawPopupPanel.NONE -> {
@@ -573,52 +567,23 @@ fun EditorScreen(
                             val activeDraftForSelection = if (activePreviewMode != null && selectedLayer != null) {
                                 outlineDraftAccents[selectedLayer.id]
                             } else null
-                            val activeXmlPreview = if (activeToolDrawer == ToolDrawerTab.OUTLINE && activeXmlEffect?.builtInOutlineMode == null) {
-                                activeXmlEffect
-                            } else null
-                            val activeDraftXmlForSelection = if (activeXmlPreview != null && selectedLayer != null) {
-                                outlineDraftXmlEffects[selectedLayer.id]
-                            } else null
                             val canvasDocument = remember(
                                 document,
                                 activePreviewMode,
                                 selectedLayer?.id,
-                                activeDraftForSelection,
-                                activeXmlPreview,
-                                activeDraftXmlForSelection
+                                activeDraftForSelection
                             ) {
                                 val targetSel = selectedLayer
-                                if (targetSel != null &&
-                                    ((activePreviewMode != null && activeDraftForSelection != null) ||
-                                        (activeXmlPreview != null && activeDraftXmlForSelection != null))
-                                ) {
+                                if (targetSel != null && activePreviewMode != null && activeDraftForSelection != null) {
                                     document.copy(
                                         layers = StudioViewModel.mapLayerRecursive(document.layers, targetSel.id) { target ->
                                             StudioViewModel.mapLeafLayersWithinTarget(target) { layer ->
-                                                val nextAccent = if (activePreviewMode != null && activeDraftForSelection != null) {
-                                                    layer.effectStyle.accent.overlayEffectFrom(activeDraftForSelection, activePreviewMode)
-                                                } else {
-                                                    layer.effectStyle.accent
-                                                }
-                                                val nextXmls = if (activeXmlPreview != null && activeDraftXmlForSelection != null) {
-                                                    val draftMatch = activeDraftXmlForSelection.firstOrNull {
-                                                        it.effectName.equals(activeXmlPreview.name, ignoreCase = true)
-                                                    }
-                                                    if (draftMatch != null) {
-                                                        layer.xmlEffects.filterNot {
-                                                            it.effectName.equals(activeXmlPreview.name, ignoreCase = true)
-                                                        } + draftMatch
-                                                    } else {
-                                                        layer.xmlEffects
-                                                    }
-                                                } else {
-                                                    layer.xmlEffects
-                                                }
+                                                val nextAccent = layer.effectStyle.accent.overlayEffectFrom(
+                                                    activeDraftForSelection,
+                                                    activePreviewMode
+                                                )
                                                 layer.withFilterStyle(
-                                                    effectStyle = layer.effectStyle.copy(
-                                                        accent = nextAccent,
-                                                        xmlEffects = nextXmls
-                                                    )
+                                                    effectStyle = layer.effectStyle.copy(accent = nextAccent)
                                                 )
                                             }
                                         }
@@ -786,7 +751,7 @@ fun EditorScreen(
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             ) {
                                     val drawerScrollState = rememberScrollState()
-                                    LaunchedEffect(activeToolDrawer, activeOutlineDetailMode, activeXmlEffect?.fileName) {
+                                    LaunchedEffect(activeToolDrawer, activeOutlineDetailMode) {
                                         drawerScrollState.scrollTo(0)
                                     }
                                     Column(
@@ -809,20 +774,10 @@ fun EditorScreen(
                                         }
                                         ToolDrawerTab.OUTLINE -> {
                                             val draftAccent = selectedLayer?.id?.let { outlineDraftAccents[it] }
-                                            val draftXmls = selectedLayer?.id?.let { outlineDraftXmlEffects[it] }.orEmpty()
                                             OutlineToolPanel(
                                                 selectedLayer = selectedLayer,
-                                                xmlEffects = xmlEffects,
                                                 draftAccent = draftAccent,
                                                 activeDetailMode = activeOutlineDetailMode,
-                                                activeXmlEffect = activeXmlEffect,
-                                                draftXmlEffects = draftXmls,
-                                                xmlEffectDiagnostics = xmlEffectDiagnostics,
-                                                onOpenXmlEffectDetail = { effect ->
-                                                    selectedLayer?.id?.let { id ->
-                                                        viewModel.openXmlEffectDetail(id, effect)
-                                                    }
-                                                },
                                                 onOpenEffectDetail = { mode, initDefaults ->
                                                     selectedLayer?.id?.let { id ->
                                                         viewModel.openOutlineEffectDetail(id, mode, initDefaults)
@@ -836,19 +791,9 @@ fun EditorScreen(
                                                         viewModel.toggleOutlineEffectOpacity(id, mode)
                                                     }
                                                 },
-                                                onToggleXmlEffectOpacity = { effect ->
-                                                    selectedLayer?.id?.let { id ->
-                                                        viewModel.toggleXmlEffectOpacity(id, effect)
-                                                    }
-                                                },
                                                 onApplyEffect = { mode ->
                                                     selectedLayer?.id?.let { id ->
                                                         viewModel.applyOutlineDraftEffect(id, mode)
-                                                    }
-                                                },
-                                                onApplyXmlEffect = { effect ->
-                                                    selectedLayer?.id?.let { id ->
-                                                        viewModel.applyXmlEffect(id, effect)
                                                     }
                                                 },
                                                 onUpdateDraftAccent = { transform ->
@@ -856,25 +801,7 @@ fun EditorScreen(
                                                         viewModel.updateOutlineDraft(id, transform)
                                                     }
                                                 },
-                                                onUpdateXmlParam = { effectName, paramId, value ->
-                                                    selectedLayer?.id?.let { id ->
-                                                        viewModel.updateDraftXmlEffectParam(id, effectName, paramId, value)
-                                                    }
-                                                },
-                                                onResetXmlEffect = { effect ->
-                                                    selectedLayer?.id?.let { id ->
-                                                        viewModel.resetDraftXmlEffect(id, effect)
-                                                    }
-                                                },
-                                                onImportEffectsClick = onImportXmlEffectsDirect,
-                                                onAttachThumbnailClick = onAttachXmlThumbnailDirect,
-                                                onDeleteImportedEffect = { effect ->
-                                                    viewModel.deleteImportedXmlEffect(effect)
-                                                },
-                                                onLaunchEyedropper = { target -> viewModel.startEyedropper(target) },
-                                                onLaunchXmlEyedropper = { effectName, paramId ->
-                                                    viewModel.startXmlColorEyedropper(effectName, paramId)
-                                                }
+                                                onLaunchEyedropper = { target -> viewModel.startEyedropper(target) }
                                             )
                                         }
                                         ToolDrawerTab.FONT -> Unit

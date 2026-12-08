@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "shadow": {
+    "id": "shadow",
+    "label": "Shadow",
+    "defaultThickness": 4.0,
+    "minThickness": 0.0,
+    "maxThickness": 40.0,
+    "defaultDistance": 6.0,
+    "minDistance": 0.0,
+    "maxDistance": 60.0,
+    "defaultColorHex": "#FF000000",
+    "outerBlurDistanceMultiplier": 0.85,
+    "outerBlurBasePx": 1.2,
+    "minBlurPx": 0.8,
+    "maxOuterBlurPx": 120.0,
+    "outerSpreadDistanceMultiplier": 0.22,
+    "innerShadowDistanceThreshold": 4.0,
+    "innerBlurDistanceMultiplier": 0.36,
+    "innerBlurBasePx": 1.0,
+    "maxInnerBlurPx": 60.0,
+    "innerAlphaRatio": 0.62
+  }
+}

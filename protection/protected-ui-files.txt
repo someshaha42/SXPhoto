@@ -18,7 +18,6 @@ app/src/main/java/com/example/ui/theme/UiResourceLoader.kt
 
 # Compose UI Components
 app/src/main/java/com/example/ui/components/BackgroundSettingsPanel.kt
-app/src/main/java/com/example/ui/components/BgRemoveToolPanel.kt
 app/src/main/java/com/example/ui/components/CanvasSettingsPanel.kt
 app/src/main/java/com/example/ui/components/CornerPinAnd3DPanels.kt
 app/src/main/java/com/example/ui/components/DrawToolPanel.kt
@@ -31,11 +30,9 @@ app/src/main/java/com/example/ui/components/FilterToolPanel.kt
 app/src/main/java/com/example/ui/components/FloatingEyedropperOverlay.kt
 app/src/main/java/com/example/ui/components/FloatingPanelContainer.kt
 app/src/main/java/com/example/ui/components/FontLibrarySheet.kt
-app/src/main/java/com/example/ui/components/FormatToolPanel.kt
 app/src/main/java/com/example/ui/components/InfiniteSlider.kt
 app/src/main/java/com/example/ui/components/LayerCropWorkspaceOverlay.kt
 app/src/main/java/com/example/ui/components/OutlineToolPanel.kt
-app/src/main/java/com/example/ui/components/PendingPhotoCropOverlay.kt
 app/src/main/java/com/example/ui/components/PixelLabPanels.kt
 app/src/main/java/com/example/ui/components/SettingsDialog.kt
 app/src/main/java/com/example/ui/components/UniversalCropStage.kt

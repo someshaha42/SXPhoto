@@ -1301,33 +1301,12 @@ class KotlinExportEngine(private val context: Context) {
                                 (((layer.glowSpread * 0.25f) + (layer.glowSize * 0.75f) + 6f) * (effPx / 36f) * texScale * 1.4f)
                                     .roundToInt().coerceIn(0, 480)
                             } else 0
-                            val accentBleed = run {
-                                val active = layer.accent.effectiveEnabledEffects()
-                                if (active.isEmpty()) 0 else {
-                                    var maxRawBleed = 0f
-                                    for (effectMode in active) {
-                                        val rawBleed = when (effectMode) {
-                                            LayerAccentMode.OUTLINE,
-                                            LayerAccentMode.REVERSE_OUTLINE -> layer.accent.outlineWidth * 1.5f + 6f
-                                            LayerAccentMode.BACKGROUND,
-                                            LayerAccentMode.REVERSE_BACKGROUND ->
-                                                layer.accent.bgPadding.coerceAtLeast(0f) * 1.5f + 8f
-                                            LayerAccentMode.THREE_D ->
-                                                layer.accent.threeDDepth.coerceAtLeast(0f) + layer.accent.threeDBlur.coerceAtLeast(0f) * 1.5f + layer.accent.threeDRimWidth * 2f + 12f
-                                            LayerAccentMode.SHADOW ->
-                                                layer.accent.shadowThickness.coerceIn(0f, 40f) + layer.accent.shadowDistance.coerceIn(0f, 60f) * 1.2f + 10f
-                                            LayerAccentMode.NONE -> 0f
-                                        }
-                                        maxRawBleed = maxOf(maxRawBleed, rawBleed)
-                                    }
-                                    (maxRawBleed * (effPx / 36f) * texScale).roundToInt().coerceIn(0, 640)
-                                }
-                            }
-                            val xmlBleed = com.example.effects.XmlEffectRuntimeEngine.computeRequiredBleedPx(
-                                layer.xmlEffects,
-                                effectScale = resolutionFactor.coerceIn(0.8f, 8f)
-                            )
-                            val totalBleed = max(max(glowBleed, accentBleed), xmlBleed)
+                            val accentBleed = com.example.effects.engine.EffectProcessor.computeAccentBleedPx(
+                                accent = layer.accent,
+                                scaleRatio = (effPx / 36f) * texScale,
+                                includeMultiplier = true
+                            ).roundToInt().coerceIn(0, 640)
+                            val totalBleed = max(glowBleed, accentBleed)
                             val fullTexW = (texW + totalBleed * 2).coerceAtMost(MAX_EFFECT_TEX_DIM)
                             val fullTexH = (texH + totalBleed * 2).coerceAtMost(MAX_EFFECT_TEX_DIM)
                             val textBmp = Bitmap.createBitmap(fullTexW, fullTexH, Bitmap.Config.ARGB_8888)

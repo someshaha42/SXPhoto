@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "background": {
+    "id": "background",
+    "label": "Background",
+    "reverseLabel": "Reverse Background",
+    "defaultCornerRadius": 14.0,
+    "minCornerRadius": 0.0,
+    "maxCornerRadius": 48.0,
+    "defaultPadding": 12.0,
+    "minPadding": 0.0,
+    "maxPadding": 48.0,
+    "reverseMinPadding": 2.0,
+    "reverseMaxPadding": 240.0
+  },
+  "palette": {
+    "contrastLuminanceThreshold": 128,
+    "defaultAccentColorHex": "#FF000000",
+    "defaultLightFallbackHex": "#FFFFFFFF",
+    "defaultThreeDPrimaryHex": "#FF1A1A1A",
+    "defaultThreeDGradientEndHex": "#FF0A3D91",
+    "defaultThreeDRimHex": "#FFFFFFFF",
+    "defaultShadowHex": "#FF000000",
+    "defaultThreeDColorMode": "AUTO",
+    "swatches": [
+      "#FF000000",
+      "#FFFFFFFF",
+      "#FFFF3B30",
+      "#FFFF9500",
+      "#FFFFCC00",
+      "#FF34C759",
+      "#FF00C7BE",
+      "#FF30B0C7",
+      "#FF007AFF",
+      "#FF5856D6",
+      "#FFAF52DE",
+      "#FFFF2D55",
+      "#FF8E8E93"
+    ]
+  }
+}

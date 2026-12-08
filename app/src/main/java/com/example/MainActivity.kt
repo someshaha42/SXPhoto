@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
-import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -27,11 +26,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppThemeMode
-import com.example.importer.AllFilesAccessHelper
-import com.example.importer.UniversalImportContext
 import com.example.ui.StudioViewModel
 import com.example.ui.components.FontLibrarySheet
-import com.example.ui.components.UniversalImportSheet
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SavedMediaScreen
@@ -65,8 +61,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 viewModel.flushAutoSave()
-            } else if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.recheckAllFilesAccessPermission()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -85,8 +79,6 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-    val universalImportState by viewModel.universalImportState.collectAsStateWithLifecycle()
-    val allFilesAccessState by viewModel.allFilesAccessState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -108,47 +100,13 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
         if (uri != null) viewModel.applyBackgroundImageFromUri(uri)
     }
 
-    // Google's native system file picker (DocumentsUI) with multi-select for .zip/.ttf
+    // Android's native system file picker (DocumentsUI) with multi-select for fonts and archives
     val systemMultiFilePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importFromSystemFilePickerUris(uris)
         }
-    }
-
-    var pendingThumbnailEffect by remember { mutableStateOf<com.example.effects.XmlEffectDefinition?>(null) }
-
-    // Multi-file XML & PNG effect importer for Outline Tab -> Effects
-    val xmlEffectImportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importXmlEffectsFromUris(uris)
-        }
-    }
-
-    // Photo/PNG picker to attach or replace thumbnail on an imported XML effect
-    val xmlThumbPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = PickVisualMedia()
-    ) { uri ->
-        val target = pendingThumbnailEffect
-        pendingThumbnailEffect = null
-        if (uri != null && target != null) {
-            viewModel.attachXmlEffectThumbnailFromUri(target, uri)
-        }
-    }
-
-    // Android 16 All Files Access settings launcher
-    val allFilesAccessLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = StartActivityForResult()
-    ) {
-        viewModel.recheckAllFilesAccessPermission()
-    }
-
-    val launchAllFilesSettings = {
-        viewModel.onAllFilesAccessSettingsLaunched()
-        allFilesAccessLauncher.launch(AllFilesAccessHelper.buildManageAllFilesSettingsIntent(context))
     }
 
     val isSystemDark = isSystemInDarkTheme()
@@ -168,12 +126,8 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     projects = projects,
                     statusBanner = statusBanner,
                     themeMode = settings.themeMode,
-                    allFilesAccessState = allFilesAccessState,
-                    onRequestAllFilesAccess = launchAllFilesSettings,
-                    onDismissAllFilesPrompt = { viewModel.dismissAllFilesAccessPrompt() },
                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onClearBanner = { viewModel.clearBanner() },
-                    onImportClick = { viewModel.openUniversalImport(UniversalImportContext.ALL) },
                     onSavedMediaClick = {
                         viewModel.refreshSavedMedia()
                         navController.navigate(SavedMediaRoute)
@@ -231,21 +185,12 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                             PickVisualMediaRequest(PickVisualMedia.ImageOnly)
                         )
                     },
-                    onImportXmlEffectsDirect = {
-                        xmlEffectImportLauncher.launch(arrayOf("*/*"))
-                    },
-                    onAttachXmlThumbnailDirect = { effect ->
-                        pendingThumbnailEffect = effect
-                        xmlThumbPickerLauncher.launch(
-                            PickVisualMediaRequest(PickVisualMedia.ImageOnly)
-                        )
-                    },
                     onOpenFontLibrary = { showFontLibrarySheet = true },
                     onImportFontsClick = {
-                        viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+                        systemMultiFilePickerLauncher.launch(arrayOf("*/*"))
                     },
                     onImportArchiveClick = {
-                        viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+                        systemMultiFilePickerLauncher.launch(arrayOf("*/*"))
                     }
                 )
             }
@@ -263,10 +208,10 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                     viewModel.applyFontGloballyAndToSelection(fontId)
                 },
                 onImportFontsClick = {
-                    viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+                    systemMultiFilePickerLauncher.launch(arrayOf("*/*"))
                 },
                 onImportArchiveClick = {
-                    viewModel.openUniversalImport(UniversalImportContext.FONTS_ONLY)
+                    systemMultiFilePickerLauncher.launch(arrayOf("*/*"))
                 },
                 onDeleteFont = { viewModel.deleteImportedFont(it) },
                 onClearImportStatus = { viewModel.fontRepository.clearImportProgressMessage() },
@@ -274,21 +219,5 @@ fun PixelForgeApp(viewModel: StudioViewModel = viewModel()) {
                 onDismiss = { showFontLibrarySheet = false }
             )
         }
-
-        UniversalImportSheet(
-            state = universalImportState,
-            onSelectTab = { viewModel.selectUniversalImportTab(it) },
-            onSelectSortOrder = { viewModel.setUniversalImportSortOrder(it) },
-            onImportItem = { viewModel.importUniversalItem(it) },
-            onToggleSelection = { viewModel.toggleUniversalSelection(it) },
-            onSelectAllVisible = { viewModel.selectAllUniversalItems(it) },
-            onClearSelection = { viewModel.clearUniversalSelection() },
-            onImportSelected = { viewModel.importSelectedUniversalItems() },
-            onOpenSystemFilePicker = { systemMultiFilePickerLauncher.launch(arrayOf("*/*")) },
-            onRequestAllFilesAccess = launchAllFilesSettings,
-            onRefresh = { viewModel.refreshUniversalImportBrowser() },
-            onClearStatus = { viewModel.clearUniversalImportStatus() },
-            onDismiss = { viewModel.closeUniversalImport() }
-        )
     }
 }

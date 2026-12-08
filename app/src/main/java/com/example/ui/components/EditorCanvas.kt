@@ -2616,7 +2616,6 @@ private fun RenderCanvasLayerNode(
                 val useOffscreenText = !layer.transform3D.isIdentity() ||
                     layer.blendMode != LayerBlendMode.NORMAL ||
                     layer.fillStyle.hasFill() ||
-                    layer.effectStyle.xmlEffects.any { it.enabled } ||
                     !effectiveLiveCrop.isFull() ||
                     isBeingCropped ||
                     !layer.eraseMaskUri.isNullOrBlank()
@@ -2649,7 +2648,6 @@ private fun RenderCanvasLayerNode(
                         layer.align,
                         layer.wrapWidthNorm,
                         layer.accent,
-                        layer.xmlEffects,
                         layer.preset,
                         layer.fillStyle,
                         fillMediaBmp,
@@ -2690,32 +2688,12 @@ private fun RenderCanvasLayerNode(
                                 (((layer.glowSpread * 0.25f) + (layer.glowSize * 0.75f) + 6f) * (effPx / 36f) * texScale * 1.4f)
                                     .roundToInt().coerceIn(0, 220)
                             } else 0
-                            val accentBleed = run {
-                                val active = layer.accent.effectiveEnabledEffects()
-                                if (active.isEmpty()) 0 else {
-                                    var maxRawBleed = 0f
-                                    for (effectMode in active) {
-                                        val rawBleed = when (effectMode) {
-                                            com.example.model.LayerAccentMode.OUTLINE,
-                                            com.example.model.LayerAccentMode.REVERSE_OUTLINE -> layer.accent.outlineWidth * 1.7f + 8f
-                                            com.example.model.LayerAccentMode.BACKGROUND,
-                                            com.example.model.LayerAccentMode.REVERSE_BACKGROUND -> layer.accent.bgPadding.coerceAtLeast(0f) * 1.7f + 10f
-                                            com.example.model.LayerAccentMode.THREE_D ->
-                                                layer.accent.threeDDepth.coerceAtLeast(0f) + layer.accent.threeDBlur.coerceAtLeast(0f) * 1.5f + layer.accent.threeDRimWidth * 2f + 12f
-                                            com.example.model.LayerAccentMode.SHADOW ->
-                                                layer.accent.shadowThickness.coerceIn(0f, 40f) + layer.accent.shadowDistance.coerceIn(0f, 60f) * 1.2f + 10f
-                                            com.example.model.LayerAccentMode.NONE -> 0f
-                                        }
-                                        maxRawBleed = maxOf(maxRawBleed, rawBleed)
-                                    }
-                                    (maxRawBleed * (effPx / 36f) * texScale).roundToInt().coerceIn(0, 480)
-                                }
-                            }
-                            val xmlBleed = com.example.effects.XmlEffectRuntimeEngine.computeRequiredBleedPx(
-                                layer.xmlEffects,
-                                effectScale = texScale
-                            )
-                            val totalBleed = maxOf(glowBleed, accentBleed, xmlBleed)
+                            val accentBleed = com.example.effects.engine.EffectProcessor.computeAccentBleedPx(
+                                accent = layer.accent,
+                                scaleRatio = (effPx / 36f) * texScale,
+                                includeMultiplier = true
+                            ).roundToInt().coerceIn(0, 480)
+                            val totalBleed = maxOf(glowBleed, accentBleed)
                             val fullTw = (tw + totalBleed * 2).coerceAtMost(2048)
                             val fullTh = (th + totalBleed * 2).coerceAtMost(2048)
                             val rawTxtBmp = Bitmap.createBitmap(fullTw, fullTh, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -3555,7 +3533,6 @@ private fun renderGroupChildToAndroidCanvas(
             val useOffscreenChildText = !layer.transform3D.isIdentity() ||
                 layer.blendMode != LayerBlendMode.NORMAL ||
                 layer.fillStyle.hasFill() ||
-                layer.effectStyle.xmlEffects.any { it.enabled } ||
                 !layer.effectiveLiveCrop.isFull() ||
                 !layer.eraseMaskUri.isNullOrBlank()
 
@@ -3617,32 +3594,12 @@ private fun renderGroupChildToAndroidCanvas(
                         (((layer.glowSpread * 0.25f) + (layer.glowSize * 0.75f) + 6f) * (effPx / 36f) * 1.4f)
                             .roundToInt().coerceIn(0, 180)
                     } else 0
-                    val accentBleed = run {
-                        val active = layer.accent.effectiveEnabledEffects()
-                        if (active.isEmpty()) 0 else {
-                            var maxRawBleed = 0f
-                            for (effectMode in active) {
-                                val rawBleed = when (effectMode) {
-                                    com.example.model.LayerAccentMode.OUTLINE,
-                                    com.example.model.LayerAccentMode.REVERSE_OUTLINE -> layer.accent.outlineWidth * 1.7f + 8f
-                                    com.example.model.LayerAccentMode.BACKGROUND,
-                                    com.example.model.LayerAccentMode.REVERSE_BACKGROUND -> layer.accent.bgPadding.coerceAtLeast(0f) * 1.7f + 10f
-                                    com.example.model.LayerAccentMode.THREE_D ->
-                                        layer.accent.threeDDepth.coerceAtLeast(0f) + layer.accent.threeDBlur.coerceAtLeast(0f) * 1.5f + layer.accent.threeDRimWidth * 2f + 12f
-                                    com.example.model.LayerAccentMode.SHADOW ->
-                                        layer.accent.shadowThickness.coerceIn(0f, 40f) + layer.accent.shadowDistance.coerceIn(0f, 60f) * 1.2f + 10f
-                                    com.example.model.LayerAccentMode.NONE -> 0f
-                                }
-                                maxRawBleed = maxOf(maxRawBleed, rawBleed)
-                            }
-                            (maxRawBleed * (effPx / 36f)).roundToInt().coerceIn(0, 360)
-                        }
-                    }
-                    val xmlBleed = com.example.effects.XmlEffectRuntimeEngine.computeRequiredBleedPx(
-                        layer.xmlEffects,
-                        effectScale = 1f
-                    )
-                    val totalBleed = maxOf(glowBleed, accentBleed, xmlBleed)
+                    val accentBleed = com.example.effects.engine.EffectProcessor.computeAccentBleedPx(
+                        accent = layer.accent,
+                        scaleRatio = (effPx / 36f),
+                        includeMultiplier = true
+                    ).roundToInt().coerceIn(0, 360)
+                    val totalBleed = maxOf(glowBleed, accentBleed)
                     val fullTw = (tw + totalBleed * 2).coerceAtMost(1600)
                     val fullTh = (th + totalBleed * 2).coerceAtMost(1600)
                     val tb = Bitmap.createBitmap(fullTw, fullTh, Bitmap.Config.ARGB_8888)
