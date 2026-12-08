@@ -185,19 +185,16 @@ object OnnxCompatibilityEngine {
 
         val overallStatus = when {
             s1Status == CompatibilityStatus.FAILED || s2Status == CompatibilityStatus.FAILED -> CompatibilityStatus.FAILED
-            !memAssessment.hasSufficientMemory -> CompatibilityStatus.INSUFFICIENT_RAM
             opAssessment.status == CompatibilityStatus.NOT_SUPPORTED || inputValidation.status == CompatibilityStatus.NOT_SUPPORTED ->
                 CompatibilityStatus.NOT_SUPPORTED
             s5Status == CompatibilityStatus.WARNING ||
                 opAssessment.status == CompatibilityStatus.WARNING ||
-                memAssessment.status == CompatibilityStatus.WARNING ||
                 inputValidation.status == CompatibilityStatus.WARNING -> CompatibilityStatus.WARNING
             else -> CompatibilityStatus.READY_TO_RUN
         }
 
         val readinessSummary = when (overallStatus) {
             CompatibilityStatus.FAILED -> validation.errorMessage ?: "Static integrity check failed."
-            CompatibilityStatus.INSUFFICIENT_RAM -> memAssessment.summaryMessage
             CompatibilityStatus.NOT_SUPPORTED -> opAssessment.notes
             CompatibilityStatus.WARNING -> "Static check passed with notes; tap Process or Run Check to verify session & dummy inference."
             CompatibilityStatus.READY_TO_RUN -> "Static checks passed; dummy test runs automatically before inference."
@@ -241,21 +238,16 @@ object OnnxCompatibilityEngine {
         postMemAssessment: MemoryCompatibilityAssessment,
         stageTimings: StageTimingsSnapshot? = baseReport.lastStageTimings
     ): OnnxCompatibilityReport {
-        val stabilityStatus = when {
-            !postMemAssessment.hasSufficientMemory -> CompatibilityStatus.INSUFFICIENT_RAM
-            probeOutcome.dummyStatus == CompatibilityStatus.FAILED -> CompatibilityStatus.FAILED
-            postMemAssessment.status == CompatibilityStatus.WARNING -> CompatibilityStatus.WARNING
-            else -> CompatibilityStatus.PASS
-        }
-        val stabilityDetail = if (postMemAssessment.hasSufficientMemory) {
-            "Post-probe heap free ${postMemAssessment.appFreeHeapMb} MB • Sys free ${postMemAssessment.availableRamMb} MB (Stable)."
+        val stabilityStatus = if (probeOutcome.dummyStatus == CompatibilityStatus.FAILED) {
+            CompatibilityStatus.FAILED
         } else {
-            postMemAssessment.summaryMessage
+            CompatibilityStatus.PASS
         }
+        val stabilityDetail = "Unrestricted execution enabled (RAM checks disabled)."
 
         val updatedStages = baseReport.stageResults.map { st ->
             when (st.stageNumber) {
-                6 -> st.copy(status = postMemAssessment.status, summary = postMemAssessment.summaryMessage)
+                6 -> st.copy(status = CompatibilityStatus.PASS, summary = postMemAssessment.summaryMessage)
                 8 -> st.copy(
                     status = epAssessment.status,
                     summary = "Active: ${epAssessment.selectedProvider} (checked: ${epAssessment.evaluatedProviders.joinToString(", ")})"
@@ -276,11 +268,9 @@ object OnnxCompatibilityEngine {
 
         val hasFailure = updatedStages.any { it.status == CompatibilityStatus.FAILED }
         val hasUnsupported = updatedStages.any { it.status == CompatibilityStatus.NOT_SUPPORTED }
-        val hasInsufficientRam = !postMemAssessment.hasSufficientMemory || updatedStages.any { it.status == CompatibilityStatus.INSUFFICIENT_RAM }
         val hasWarning = updatedStages.any { it.status == CompatibilityStatus.WARNING }
 
         val overall = when {
-            hasInsufficientRam -> CompatibilityStatus.INSUFFICIENT_RAM
             hasUnsupported -> CompatibilityStatus.NOT_SUPPORTED
             hasFailure -> CompatibilityStatus.FAILED
             hasWarning -> CompatibilityStatus.WARNING
@@ -290,7 +280,6 @@ object OnnxCompatibilityEngine {
         val readiness = when (overall) {
             CompatibilityStatus.PASS, CompatibilityStatus.READY_TO_RUN ->
                 "PASS / READY_TO_RUN via ${epAssessment.selectedProvider} (${baseReport.resolvedResolution})."
-            CompatibilityStatus.INSUFFICIENT_RAM -> postMemAssessment.summaryMessage
             CompatibilityStatus.NOT_SUPPORTED -> baseReport.operatorAssessment.notes
             CompatibilityStatus.FAILED ->
                 probeOutcome.dummyDetail.ifBlank { probeOutcome.initDetail }
@@ -324,7 +313,6 @@ object OnnxCompatibilityEngine {
     ): OrtSession.SessionOptions.OptLevel {
         return when {
             footprintBytes >= 768L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.NO_OPT
-            isLowMemory -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
             footprintBytes >= 256L * 1024L * 1024L -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
             else -> OrtSession.SessionOptions.OptLevel.ALL_OPT
         }

@@ -4146,10 +4146,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 _compatibilityReports.value = _compatibilityReports.value + (model.id to report)
-                if (!report.memoryAssessment.hasSufficientMemory) {
-                    _bgRemovalStatusText.value = report.memoryAssessment.summaryMessage
-                    _statusBanner.value = report.memoryAssessment.summaryMessage
-                } else if (report.overallStatus == com.example.bgremove.CompatibilityStatus.FAILED ||
+                if (report.overallStatus == com.example.bgremove.CompatibilityStatus.FAILED ||
                     report.overallStatus == com.example.bgremove.CompatibilityStatus.NOT_SUPPORTED
                 ) {
                     _bgRemovalStatusText.value = report.readinessSummary

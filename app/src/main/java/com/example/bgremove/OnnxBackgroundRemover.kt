@@ -152,9 +152,6 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 error("Not available in device")
             }
             val staticReport = evaluateStaticCompatibility(model)
-            if (!staticReport.memoryAssessment.hasSufficientMemory) {
-                error(staticReport.memoryAssessment.summaryMessage)
-            }
             if (staticReport.overallStatus == CompatibilityStatus.FAILED ||
                 staticReport.overallStatus == CompatibilityStatus.NOT_SUPPORTED
             ) {
@@ -412,21 +409,15 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                         .add(candidate)
                     clearSessionAndBuffers()
                 }
-                val isRamFail = reason.contains("INSUFFICIENT_RAM", ignoreCase = true) ||
-                    t is OutOfMemoryError || t.cause is OutOfMemoryError
                 lastInitFailure = OnnxSpatialAndIoProcessor.DummyProbeOutcome(
-                    initStatus = if (isRamFail) CompatibilityStatus.INSUFFICIENT_RAM else CompatibilityStatus.FAILED,
+                    initStatus = CompatibilityStatus.FAILED,
                     initDetail = reason,
-                    dummyStatus = if (isRamFail) CompatibilityStatus.INSUFFICIENT_RAM else CompatibilityStatus.FAILED,
-                    dummyDetail = "Aborted before execution.",
+                    dummyStatus = CompatibilityStatus.FAILED,
+                    dummyDetail = "Probe failed on ${candidate.label}: $reason",
                     outputStatus = CompatibilityStatus.UNKNOWN,
                     outputDetail = "Not run.",
                     dummyElapsedMs = 0L
                 )
-                if (isRamFail) {
-                    clearSessionAndBuffers()
-                    break
-                }
             } finally {
                 watchdog.cancel()
                 cancelReg?.dispose()
@@ -510,32 +501,11 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         cachedModelKey = null
         DynamicOnnxEngine.clearReusableBuffers()
 
-        val snap = OnnxMemoryAndMonitor.captureDeviceMemory(context)
-        val adapter = OnnxModelAdapterRegistry.resolveAdapter(model)
-        val optLevel = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, snap.isLowMemory)
-        val memCheck = OnnxMemoryAndMonitor.assessModelMemoryCompatibility(
-            snapshot = snap,
-            model = model,
-            adapter = adapter,
-            targetW = model.inputWidth.takeIf { it > 0 } ?: adapter.defaultWidth,
-            targetH = model.inputHeight.takeIf { it > 0 } ?: adapter.defaultHeight,
-            optLevel = optLevel
-        )
-        if (!memCheck.hasSufficientMemory) {
-            throw IllegalStateException(memCheck.summaryMessage)
-        }
-
         val t0 = System.currentTimeMillis()
         val session = try {
             createMemorySafeSession(env, modelFile, backend, footprintBytes, mem)
         } catch (t: Throwable) {
             runCatching { System.gc() }
-            if (t is OutOfMemoryError || t.cause is OutOfMemoryError) {
-                throw IllegalStateException(
-                    "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Out of memory loading '${model.displayName}' (${model.formattedSize}).",
-                    t
-                )
-            }
             throw t
         }
         val coldLoadMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
@@ -553,9 +523,8 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         mem: DeviceMemoryAssessment
     ): OrtSession {
         val isHuge = footprintBytes >= 768L * 1024L * 1024L
-        val tightRam = mem.isLowMemory
         val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val initialOpt = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, tightRam)
+        val initialOpt = OnnxCompatibilityEngine.chooseRecommendedOptLevel(footprintBytes, false)
 
         fun openWithOpt(optLevel: OrtSession.SessionOptions.OptLevel, lowMem: Boolean): OrtSession {
             val threadBudget = when {
@@ -601,7 +570,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         }
 
         return try {
-            openWithOpt(initialOpt, isHuge || tightRam)
+            openWithOpt(initialOpt, isHuge)
         } catch (primary: Throwable) {
             if (primary is OutOfMemoryError || primary.cause is OutOfMemoryError) {
                 throw primary
@@ -855,10 +824,7 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
                 if (t is OutOfMemoryError || t.cause is OutOfMemoryError) {
                     clearSessionAndBuffers()
                     runCatching { System.gc() }
-                    throw IllegalStateException(
-                        "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Ran out of memory while running '${model.displayName}' (${model.formattedSize}).",
-                        t
-                    )
+                    throw t
                 }
                 val isEpFailure = backend != ExecutionBackend.CPU && isExecutionProviderOrSessionFailure(t)
                 if (isEpFailure) {

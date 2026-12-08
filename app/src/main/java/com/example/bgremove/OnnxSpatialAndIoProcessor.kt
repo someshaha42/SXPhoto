@@ -61,12 +61,8 @@ object OnnxSpatialAndIoProcessor {
             else -> 0
         }
 
-        // Memory-aware upper bound for dynamic models on tighter devices
-        val ramCapDim = when {
-            availableMemoryBytes < 320L * 1024L * 1024L -> 512
-            availableMemoryBytes < 600L * 1024L * 1024L -> 768
-            else -> adapter.maxDim
-        }.coerceIn(adapter.minDim, adapter.maxDim)
+        // No RAM-based resolution cap: use model adapter's native max resolution cleanly
+        val ramCapDim = adapter.maxDim.coerceAtLeast(adapter.minDim)
 
         if (fixedW > 0 && fixedH > 0) {
             val mode = when {

@@ -366,7 +366,6 @@ object OnnxModelAdapterRegistry {
             opAssessment.status == CompatibilityStatus.NOT_SUPPORTED -> false to "Blocked by unsupported ops"
             xnnIncompatibleOp != null -> false to "Control-flow op '$xnnIncompatibleOp' incompatible"
             !xnnDtypeOk -> false to "FP16 input uses CPU native kernels safely"
-            model.totalSizeBytes >= 600L * 1024L * 1024L -> false to "Skipped on >600 MB model to preserve RAM"
             else -> true to (cachedLatencies[ExecutionBackend.XNNPACK]?.let { "PROBED (${it} ms)" } ?: "ELIGIBLE (FP32 SIMD)")
         }
         statuses[ExecutionBackend.XNNPACK.label] = xnnReason
@@ -384,8 +383,6 @@ object OnnxModelAdapterRegistry {
             hasDynamicSpatial -> false to "Dynamic tensor shapes unsafe on NNAPI"
             opAssessment.opsetVersion !in 7..19 -> false to "Opset ${opAssessment.opsetVersion} outside stable NNAPI range (7..19)"
             nnapiBlockedOp != null -> false to "Op '$nnapiBlockedOp' unsupported/unstable on NNAPI"
-            mem.isLowMemory || model.totalSizeBytes >= 400L * 1024L * 1024L ->
-                false to "Weight size/RAM pressure favors CPU arena allocator"
             else -> true to (cachedLatencies[ExecutionBackend.NNAPI]?.let { "PROBED (${it} ms)" } ?: "ELIGIBLE (Static Conv)")
         }
         statuses[ExecutionBackend.NNAPI.label] = nnapiReason
@@ -411,10 +408,10 @@ object OnnxModelAdapterRegistry {
             else -> ExecutionBackend.CPU.label
         }
 
-        val status = when {
-            opAssessment.status == CompatibilityStatus.NOT_SUPPORTED -> CompatibilityStatus.NOT_SUPPORTED
-            !mem.hasSufficientMemory -> CompatibilityStatus.INSUFFICIENT_RAM
-            else -> CompatibilityStatus.PASS
+        val status = if (opAssessment.status == CompatibilityStatus.NOT_SUPPORTED) {
+            CompatibilityStatus.NOT_SUPPORTED
+        } else {
+            CompatibilityStatus.PASS
         }
 
         return ExecutionProviderAssessment(

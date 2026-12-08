@@ -166,7 +166,7 @@ class OnnxAdaptiveCompatibilityTest {
     }
 
     @Test
-    fun memoryAssessorDetectsInsufficientRamClearlyWithoutCrashing() {
+    fun memoryAssessorNeverBlocksExecutionRegardlessOfRam() {
         val hugeModel = OnnxModelMetadata(
             id = "imported:huge.onnx",
             displayName = "huge.onnx",
@@ -177,13 +177,13 @@ class OnnxAdaptiveCompatibilityTest {
         )
         val adapter = OnnxModelAdapterRegistry.resolveAdapter(hugeModel)
         val tightSnapshot = DeviceMemorySnapshot(
-            totalSystemRamBytes = 4L * 1024 * 1024 * 1024,
-            availableSystemRamBytes = 900L * 1024 * 1024,
-            appMaxHeapBytes = 512L * 1024 * 1024,
-            appUsedHeapBytes = 96L * 1024 * 1024,
-            appFreeHeapBytes = 416L * 1024 * 1024,
+            totalSystemRamBytes = 2L * 1024 * 1024 * 1024,
+            availableSystemRamBytes = 128L * 1024 * 1024,
+            appMaxHeapBytes = 256L * 1024 * 1024,
+            appUsedHeapBytes = 240L * 1024 * 1024,
+            appFreeHeapBytes = 16L * 1024 * 1024,
             nativeHeapAllocatedBytes = 40L * 1024 * 1024,
-            isLowMemory = false
+            isLowMemory = true
         )
 
         val memEval = OnnxMemoryAndMonitor.assessModelMemoryCompatibility(
@@ -195,10 +195,9 @@ class OnnxAdaptiveCompatibilityTest {
             optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT
         )
 
-        assertFalse(memEval.hasSufficientMemory)
-        assertEquals(CompatibilityStatus.INSUFFICIENT_RAM, memEval.status)
-        assertTrue(memEval.summaryMessage.contains("INSUFFICIENT_RAM"))
-        assertTrue(memEval.summaryMessage.contains("NOT_ENOUGH_RAM"))
+        assertTrue(memEval.hasSufficientMemory)
+        assertEquals(CompatibilityStatus.PASS, memEval.status)
+        assertFalse(memEval.status == CompatibilityStatus.INSUFFICIENT_RAM)
 
         val timeouts = OnnxMemoryAndMonitor.computeAdaptiveTimeoutsMs(hugeModel, adapter, 1024, 1024)
         assertTrue(timeouts.initTimeoutMs >= 25_000L)

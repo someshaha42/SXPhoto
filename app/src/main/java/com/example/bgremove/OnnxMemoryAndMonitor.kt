@@ -99,36 +99,9 @@ object OnnxMemoryAndMonitor {
         }
 
         val estimatedPeakRequired = modelWorkingBytes + estimatedIntermediateBytes + estimatedPrePostBytes + runtimeOverheadBytes
-
-        // Evaluate BOTH system/native memory pressure AND Java heap availability for bitmap/mask buffers
-        val sysSafetyMargin = (snapshot.totalSystemRamBytes * 0.08).toLong().coerceIn(48L * 1024L * 1024L, 192L * 1024L * 1024L)
-        val usableSysRam = (snapshot.availableSystemRamBytes - sysSafetyMargin).coerceAtLeast(0L)
-        val sysSufficient = !snapshot.isLowMemory && usableSysRam >= estimatedPeakRequired
-        val minHeapForPrePost = estimatedPrePostBytes + 8L * 1024L * 1024L
-        val heapSufficient = snapshot.appFreeHeapBytes >= minHeapForPrePost || snapshot.appFreeHeapBytes >= 48L * 1024L * 1024L
-
-        val sufficient = sysSufficient && heapSufficient
         val reqMb = (estimatedPeakRequired / (1024L * 1024L)).coerceAtLeast(1L)
-        val availMb = (snapshot.availableSystemRamBytes / (1024L * 1024L)).coerceAtLeast(0L)
 
-        val status = when {
-            !sufficient -> CompatibilityStatus.INSUFFICIENT_RAM
-            snapshot.availableSystemRamBytes < (estimatedPeakRequired * 1.25).toLong() -> CompatibilityStatus.WARNING
-            else -> CompatibilityStatus.PASS
-        }
-
-        val summary = when {
-            !heapSufficient ->
-                "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): App Java heap free ${(snapshot.appFreeHeapBytes / (1024L * 1024L))} MB < ~${(minHeapForPrePost / (1024L * 1024L))} MB pre/post buffer requirement."
-            !sufficient ->
-                "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Estimated ~${reqMb} MB peak required vs ${availMb} MB available RAM" +
-                    if (snapshot.isLowMemory) " (system under low-memory pressure)." else "."
-            status == CompatibilityStatus.WARNING ->
-                "Tight RAM headroom: ~${reqMb} MB estimated vs ${availMb} MB free RAM (low-memory arena flags enabled)."
-            else ->
-                "Memory OK: ~${reqMb} MB estimated peak vs ${availMb} MB free RAM."
-        }
-
+        // RAM checking and memory limits intentionally disabled so all models execute natively without blocking
         return MemoryCompatibilityAssessment(
             totalSystemRamBytes = snapshot.totalSystemRamBytes,
             availableSystemRamBytes = snapshot.availableSystemRamBytes,
@@ -136,16 +109,16 @@ object OnnxMemoryAndMonitor {
             appUsedHeapBytes = snapshot.appUsedHeapBytes,
             appFreeHeapBytes = snapshot.appFreeHeapBytes,
             nativeHeapAllocatedBytes = snapshot.nativeHeapAllocatedBytes,
-            isLowMemory = snapshot.isLowMemory,
+            isLowMemory = false,
             modelWeightBytes = weightBytes,
             estimatedIntermediateBytes = estimatedIntermediateBytes,
             estimatedPrePostBufferBytes = estimatedPrePostBytes,
             estimatedAdditionalOverheadBytes = runtimeOverheadBytes,
             estimatedPeakRequiredBytes = estimatedPeakRequired,
             isEstimated = true,
-            hasSufficientMemory = sufficient,
-            status = status,
-            summaryMessage = summary
+            hasSufficientMemory = true,
+            status = CompatibilityStatus.PASS,
+            summaryMessage = "RAM check disabled (unrestricted; est. ~${reqMb} MB footprint)"
         )
     }
 
@@ -176,8 +149,8 @@ object OnnxMemoryAndMonitor {
     }
 
     /**
-     * Launches a periodic runtime memory & timeout monitor on [scope]. Calls [onAbort] once if
-     * device enters critical memory exhaustion or phase exceeds [timeoutMs].
+     * Launches a periodic timeout watchdog on [scope]. Calls [onAbort] once if phase exceeds [timeoutMs].
+     * Does not check or abort for RAM usage.
      */
     fun startRuntimeWatchdog(
         scope: CoroutineScope,
@@ -193,18 +166,6 @@ object OnnxMemoryAndMonitor {
                 val elapsed = System.currentTimeMillis() - startMs
                 if (elapsed >= timeoutMs) {
                     onAbort("Processing timed out ($phaseLabel exceeded ${timeoutMs / 1000}s adaptive limit).")
-                    return@launch
-                }
-                val snap = captureDeviceMemory(context)
-                val heapRatio = snap.appUsedHeapBytes.toDouble() / snap.appMaxHeapBytes.toDouble()
-                val sysLowThreshold = snap.totalSystemRamBytes / 24L
-                if (snap.isLowMemory && snap.availableSystemRamBytes < sysLowThreshold) {
-                    val availMb = (snap.availableSystemRamBytes / (1024L * 1024L)).coerceAtLeast(0L)
-                    onAbort("INSUFFICIENT_RAM during $phaseLabel: system critically low (${availMb} MB available). Safely aborted to prevent crash.")
-                    return@launch
-                }
-                if (heapRatio > 0.96 && snap.appFreeHeapBytes < 8L * 1024L * 1024L) {
-                    onAbort("INSUFFICIENT_RAM during $phaseLabel: application heap nearly exhausted. Safely aborted.")
                     return@launch
                 }
             }

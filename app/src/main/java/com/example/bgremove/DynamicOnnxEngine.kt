@@ -1541,7 +1541,6 @@ object DynamicOnnxEngine {
         val raw = t.message.orEmpty()
         val lower = raw.lowercase()
         return when {
-            lower.contains("insufficient_ram") || lower.contains("not_enough_ram") -> raw
             lower.contains("not available in device") -> "Not available in device"
             lower.contains("timed out") -> raw
             lower.contains("non-spatial output") -> raw
@@ -1553,8 +1552,8 @@ object DynamicOnnxEngine {
                 "'${model.displayName}' uses an ONNX operator not supported by this mobile runtime."
             lower.contains("terminate") || t is java.util.concurrent.CancellationException ->
                 "Background removal cancelled."
-            lower.contains("memory") || lower.contains("ram") || t is OutOfMemoryError ->
-                "INSUFFICIENT_RAM (NOT_ENOUGH_RAM): Not enough free RAM on device to run '${model.displayName}' (${model.formattedSize})."
+            t is OutOfMemoryError || t.cause is OutOfMemoryError ->
+                "Android out of memory while running '${model.displayName}' (${model.formattedSize})."
             raw.length > 180 ->
                 "Could not run '${model.displayName}': ${raw.substringAfter("message:").trim().take(120)}"
             raw.isNotBlank() -> raw

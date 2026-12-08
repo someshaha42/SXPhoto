@@ -135,11 +135,11 @@ fun CompatibilityReportDialog(
                     ReportLine("Preprocess", report.preprocessingSummary)
                 }
 
-                // RAM & Memory Compatibility
-                ReportSectionCard(title = "Memory Compatibility${if (report.memoryAssessment.isEstimated) " (Estimated)" else ""}") {
+                // Memory Mode (Unrestricted — RAM checking disabled)
+                ReportSectionCard(title = "Memory Mode (Unrestricted)") {
                     val mem = report.memoryAssessment
-                    ReportLine("Est. Peak RAM", "~${mem.estimatedRequiredMb} MB")
-                    ReportLine("Available RAM", "${mem.availableRamMb} MB system • ${mem.appFreeHeapMb} MB heap free")
+                    ReportLine("RAM Checking", "Disabled — models execute without RAM limits")
+                    ReportLine("Est. Footprint", "~${mem.estimatedRequiredMb} MB (informational only)")
                     ReportLine("Status", "${mem.status.label} — ${mem.summaryMessage}")
                 }
 
