@@ -259,7 +259,15 @@ class FontRenderEngine(private val context: Context) {
 
     fun getMetadata(fontId: String): FontMetadata? = metadataIndex[fontId]
 
+    private val directTypefaces = ConcurrentHashMap<String, Typeface>()
+
+    fun registerDirectTypeface(fontId: String, typeface: Typeface) {
+        directTypefaces[fontId] = typeface
+        typefaceLru.put(fontId, typeface)
+    }
+
     fun getCachedTypefaceOrNull(fontId: String): Typeface? {
+        directTypefaces[fontId]?.let { return it }
         pinnedTypefaces[fontId]?.let { return it }
         return typefaceLru.get(fontId)
     }
@@ -300,6 +308,7 @@ class FontRenderEngine(private val context: Context) {
     }
 
     fun evictFont(fontId: String) {
+        directTypefaces.remove(fontId)
         pinnedTypefaces.remove(fontId)
         typefaceLru.remove(fontId)
         metadataIndex.remove(fontId)
@@ -312,13 +321,14 @@ class FontRenderEngine(private val context: Context) {
 
     private fun loadTypefaceInternal(meta: FontMetadata?): Typeface {
         if (meta == null) return Typeface.DEFAULT
+        directTypefaces[meta.id]?.let { return it }
         return try {
             when (meta.source) {
                 FontSource.BUNDLED -> Typeface.DEFAULT
                 FontSource.IMPORTED -> {
                     val path = meta.renderablePath ?: meta.storagePath
                     val file = File(path)
-                    if (file.exists()) Typeface.createFromFile(file) else Typeface.DEFAULT
+                    if (file.exists() && file.canRead()) Typeface.createFromFile(file) else Typeface.DEFAULT
                 }
             }
         } catch (_: Throwable) {

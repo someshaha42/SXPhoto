@@ -39,7 +39,8 @@ data class OnnxModelMetadata(
     val operatorTypes: List<String> = emptyList(),
     val customMean: List<Float> = emptyList(),
     val customStd: List<Float> = emptyList(),
-    val preferredProvider: String = "AUTO"
+    val preferredProvider: String = "AUTO",
+    val isDirectReference: Boolean = false
 ) {
     val totalSizeBytes: Long
         get() = (fileSizeBytes.coerceAtLeast(0L) + externalDataSizeBytes.coerceAtLeast(0L))

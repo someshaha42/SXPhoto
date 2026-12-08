@@ -31,6 +31,9 @@ class BgModelRepository(private val context: Context) {
     private val _models = MutableStateFlow<List<OnnxModelMetadata>>(emptyList())
     val models: StateFlow<List<OnnxModelMetadata>> = _models.asStateFlow()
 
+    private val directLock = Any()
+    private val directModels = mutableListOf<OnnxModelMetadata>()
+
     companion object {
         private const val STREAM_BUFFER_BYTES = 64 * 1024
         private const val MAX_ZIP_ENTRIES = 5000
@@ -52,11 +55,28 @@ class BgModelRepository(private val context: Context) {
 
     fun refreshModels(): List<OnnxModelMetadata> {
         if (!modelsDir.exists()) modelsDir.mkdirs()
-        val valid = loadRegistry().filter { meta ->
-            meta.filePath.isNotBlank() && File(meta.filePath).let { it.exists() && it.length() > 16L }
+        val persisted = loadRegistry().filter { meta ->
+            !meta.isDirectReference &&
+                meta.filePath.isNotBlank() &&
+                File(meta.filePath).let { it.exists() && it.length() > 16L }
         }.distinctBy { it.id }
-        _models.value = valid
-        return valid
+
+        val activeDirect = synchronized(directLock) {
+            directModels.retainAll { meta ->
+                meta.filePath.isNotBlank() && File(meta.filePath).let { it.exists() && it.isFile && it.canRead() && it.length() > 16L }
+            }
+            directModels.toList()
+        }
+
+        val persistedPaths = persisted.mapNotNull { runCatching { File(it.filePath).canonicalPath }.getOrNull() }.toSet()
+        val filteredDirect = activeDirect.filter { meta ->
+            val canon = runCatching { File(meta.filePath).canonicalPath }.getOrElse { meta.filePath }
+            canon !in persistedPaths
+        }
+
+        val combined = (filteredDirect + persisted).distinctBy { it.id }
+        _models.value = combined
+        return combined
     }
 
     suspend fun importFromUris(uris: List<Uri>): ImportModelsResult = withContext(Dispatchers.IO) {
@@ -390,6 +410,104 @@ class BgModelRepository(private val context: Context) {
         ImportModelsResult(imported = imported, skippedCount = 0)
     }
 
+    /**
+     * Registers an ONNX model directly from its original device path (or ephemeral cache extraction)
+     * without copying files into context.filesDir/onnx_models or saving to registry.json.
+     */
+    suspend fun registerDirectOnnxFromFile(
+        modelFile: File,
+        displayName: String = modelFile.name
+    ): ImportModelsResult = withContext(Dispatchers.IO) {
+        if (!modelFile.exists() || !modelFile.isFile || !modelFile.canRead() || modelFile.length() <= 16L) {
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Not available in device"
+            )
+        }
+        val canonical = runCatching { modelFile.canonicalPath }.getOrElse { modelFile.absolutePath }
+        val directId = "direct:${canonical.hashCode().toUInt().toString(16)}_${sanitizeFileName(displayName)}"
+        val meta = DynamicOnnxEngine.inspectModelFileLightweight(
+            file = modelFile,
+            existingId = directId
+        ).copy(
+            displayName = displayName,
+            isDirectReference = true
+        )
+        val validation = DynamicOnnxEngine.validateModelBeforeSession(modelFile, meta)
+        if (!validation.isValid) {
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = validation.errorMessage ?: "Invalid ONNX model '$displayName'."
+            )
+        }
+
+        synchronized(directLock) {
+            directModels.removeAll { existing ->
+                val existingCanon = runCatching { File(existing.filePath).canonicalPath }.getOrElse { existing.filePath }
+                existing.id == meta.id || existingCanon == canonical
+            }
+            directModels.add(0, meta)
+        }
+        refreshModels()
+        ImportModelsResult(imported = listOf(meta), skippedCount = 0)
+    }
+
+    /**
+     * Resolves a content:// Uri to its direct device path if readable, or streams only into an
+     * ephemeral cache directory (never into filesDir/onnx_models) when scoped storage blocks raw path access.
+     */
+    suspend fun registerDirectOnnxFromUri(
+        uri: Uri,
+        displayName: String,
+        ephemeralCacheDir: File
+    ): ImportModelsResult = withContext(Dispatchers.IO) {
+        val resolvedPath = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(@Suppress("DEPRECATION") android.provider.MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(@Suppress("DEPRECATION") android.provider.MediaStore.MediaColumns.DATA)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+
+        if (!resolvedPath.isNullOrBlank()) {
+            val directFile = File(resolvedPath)
+            if (directFile.exists() && directFile.isFile && directFile.canRead() && directFile.length() > 16L) {
+                return@withContext registerDirectOnnxFromFile(directFile, displayName)
+            }
+        }
+
+        val safeName = sanitizeFileName(displayName)
+        ephemeralCacheDir.mkdirs()
+        val stagedFile = File(ephemeralCacheDir, safeName)
+        val opened = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+            ?: return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Not available in device"
+            )
+        opened.use { input ->
+            streamToFile(input, stagedFile)
+        }
+        if (!stagedFile.exists() || stagedFile.length() <= 16L) {
+            runCatching { stagedFile.delete() }
+            return@withContext ImportModelsResult(
+                imported = emptyList(),
+                skippedCount = 1,
+                errorMessage = "Not available in device"
+            )
+        }
+        registerDirectOnnxFromFile(stagedFile, displayName)
+    }
+
     private fun allocateUniqueModelFile(safeName: String): File {
         val candidate = File(modelsDir, safeName)
         if (!candidate.exists()) return candidate
@@ -436,11 +554,12 @@ class BgModelRepository(private val context: Context) {
     }
 
     private fun persistImported(imported: List<OnnxModelMetadata>) {
-        if (imported.isEmpty()) return
+        val persistedItems = imported.filter { !it.isDirectReference }
+        if (persistedItems.isEmpty()) return
         val current = loadRegistry().filter { meta ->
-            meta.filePath.isNotBlank() && File(meta.filePath).exists()
+            !meta.isDirectReference && meta.filePath.isNotBlank() && File(meta.filePath).exists()
         }.toMutableList()
-        for (item in imported) {
+        for (item in persistedItems) {
             val resolvedItem = if (current.any { it.id == item.id && it.filePath != item.filePath }) {
                 item.copy(id = "imported:${File(item.filePath).name}_${UUID.randomUUID().toString().take(4)}")
             } else {
@@ -453,6 +572,13 @@ class BgModelRepository(private val context: Context) {
     }
 
     suspend fun updateNormalization(modelId: String, mode: OnnxNormalizationMode) = withContext(Dispatchers.IO) {
+        synchronized(directLock) {
+            for (i in directModels.indices) {
+                if (directModels[i].id == modelId) {
+                    directModels[i] = directModels[i].copy(normalization = mode)
+                }
+            }
+        }
         val current = loadRegistry().map { meta ->
             if (meta.id == modelId) meta.copy(normalization = mode) else meta
         }
@@ -462,27 +588,42 @@ class BgModelRepository(private val context: Context) {
 
     suspend fun updateResolvedDimensions(modelId: String, width: Int, height: Int) = withContext(Dispatchers.IO) {
         if (width <= 0 || height <= 0) return@withContext
-        val current = loadRegistry().map { meta ->
-            if (meta.id == modelId) {
-                val layout = if (meta.isNhwc) "NHWC" else "NCHW"
-                val dtype = when {
-                    meta.isFloat16 -> " FP16"
-                    meta.isUint8 -> " U8"
-                    else -> ""
+        fun applyDims(meta: OnnxModelMetadata): OnnxModelMetadata {
+            val layout = if (meta.isNhwc) "NHWC" else "NCHW"
+            val dtype = when {
+                meta.isFloat16 -> " FP16"
+                meta.isUint8 -> " U8"
+                else -> ""
+            }
+            val colorTag = if (meta.isBgr) " BGR" else ""
+            return meta.copy(
+                inputWidth = width,
+                inputHeight = height,
+                inputSpecSummary = "${width}×${height} $layout$dtype$colorTag"
+            )
+        }
+        synchronized(directLock) {
+            for (i in directModels.indices) {
+                if (directModels[i].id == modelId) {
+                    directModels[i] = applyDims(directModels[i])
                 }
-                val colorTag = if (meta.isBgr) " BGR" else ""
-                meta.copy(
-                    inputWidth = width,
-                    inputHeight = height,
-                    inputSpecSummary = "${width}×${height} $layout$dtype$colorTag"
-                )
-            } else meta
+            }
+        }
+        val current = loadRegistry().map { meta ->
+            if (meta.id == modelId) applyDims(meta) else meta
         }
         saveRegistry(current)
         refreshModels()
     }
 
     suspend fun updatePreferredProvider(modelId: String, provider: String) = withContext(Dispatchers.IO) {
+        synchronized(directLock) {
+            for (i in directModels.indices) {
+                if (directModels[i].id == modelId) {
+                    directModels[i] = directModels[i].copy(preferredProvider = provider)
+                }
+            }
+        }
         val current = loadRegistry().map { meta ->
             if (meta.id == modelId) meta.copy(preferredProvider = provider) else meta
         }
@@ -491,19 +632,32 @@ class BgModelRepository(private val context: Context) {
     }
 
     suspend fun deleteImportedModel(modelId: String): Boolean = withContext(Dispatchers.IO) {
+        val removedDirect = synchronized(directLock) {
+            directModels.removeAll { it.id == modelId }
+        }
         val current = loadRegistry().toMutableList()
-        val target = current.firstOrNull { it.id == modelId } ?: return@withContext false
-        current.removeAll { it.id == modelId }
-        deleteModelFiles(File(target.filePath), current)
-        saveRegistry(current)
+        val target = current.firstOrNull { it.id == modelId }
+        if (target != null) {
+            current.removeAll { it.id == modelId }
+            if (!target.isDirectReference) {
+                deleteModelFiles(File(target.filePath), current)
+            }
+            saveRegistry(current)
+        } else if (!removedDirect) {
+            return@withContext false
+        }
         refreshModels()
         true
     }
 
     private fun deleteModelFiles(modelFile: File, remainingModels: List<OnnxModelMetadata>) {
         runCatching {
-            val parent = modelFile.parentFile
             val modelsCanonical = modelsDir.canonicalPath
+            val fileCanonical = modelFile.canonicalPath
+            if (!fileCanonical.startsWith(modelsCanonical + File.separator)) {
+                return@runCatching
+            }
+            val parent = modelFile.parentFile
             if (parent != null && parent.canonicalPath != modelsCanonical && parent.canonicalPath.startsWith(modelsCanonical + File.separator)) {
                 val otherUsesSameFolder = remainingModels.any { other ->
                     val otherParent = runCatching { File(other.filePath).parentFile?.canonicalPath }.getOrNull()

@@ -70,6 +70,39 @@ class OnnxBackgroundRemover(private val context: Context) : BackgroundRemover {
         return cachedSession != null && cachedModelKey == key
     }
 
+    suspend fun preloadDirectSession(model: OnnxModelMetadata): Long = sessionMutex.withLock {
+        withContext(Dispatchers.Default) {
+            coroutineContext.ensureActive()
+            val modelFile = File(model.filePath)
+            if (!modelFile.exists() || !modelFile.isFile || !modelFile.canRead()) {
+                error("Not available in device")
+            }
+            val validation = DynamicOnnxEngine.validateModelBeforeSession(modelFile, model)
+            if (!validation.isValid) {
+                error(validation.errorMessage ?: "Invalid ONNX model '${model.displayName}'.")
+            }
+            val footprintBytes = maxOf(
+                model.totalSizeBytes,
+                modelFile.length() + DynamicOnnxEngine.computeExternalDataSizeBytes(modelFile)
+            )
+            val env = try {
+                OrtEnvironment.getEnvironment()
+            } catch (_: LinkageError) {
+                return@withContext 0L
+            }
+            val mem = assessDeviceMemory()
+            val (_, coldLoadMs) = getOrCreateSessionForBackend(
+                env = env,
+                modelFile = modelFile,
+                model = model,
+                backend = ExecutionBackend.CPU,
+                footprintBytes = footprintBytes,
+                mem = mem
+            )
+            coldLoadMs
+        }
+    }
+
     fun getCachedBestProvider(model: OnnxModelMetadata): String? {
         val timings = backendTimings[modelBenchKey(model)] ?: return null
         return timings.minByOrNull { it.value }?.key?.label

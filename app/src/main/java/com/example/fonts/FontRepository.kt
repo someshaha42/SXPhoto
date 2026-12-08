@@ -115,7 +115,7 @@ class FontRepository(
 
         val tempArchive = File(context.cacheDir, "import_src_${UUID.randomUUID()}_$archiveName")
         val results = mutableListOf<FontImportItemResult>()
-        val existingHashes = _fonts.value.map { it.sha256Hash }.toMutableSet()
+        val existingHashes = _fonts.value.filter { !it.isDirectReference }.map { it.sha256Hash }.toMutableSet()
 
         try {
             val copied = streamUriToFile(uri, tempArchive)
@@ -197,7 +197,7 @@ class FontRepository(
         )
 
         val results = mutableListOf<FontImportItemResult>()
-        val existingHashes = _fonts.value.map { it.sha256Hash }.toMutableSet()
+        val existingHashes = _fonts.value.filter { !it.isDirectReference }.map { it.sha256Hash }.toMutableSet()
 
         uris.forEachIndexed { idx, uri ->
             val rawName = queryDisplayName(uri) ?: "font_${idx + 1}"
@@ -322,7 +322,7 @@ class FontRepository(
         )
 
         val results = mutableListOf<FontImportItemResult>()
-        val existingHashes = _fonts.value.map { it.sha256Hash }.toMutableSet()
+        val existingHashes = _fonts.value.filter { !it.isDirectReference }.map { it.sha256Hash }.toMutableSet()
         var lastEmitMs = 0L
 
         candidates.forEachIndexed { idx, (file, displayName, moveSource) ->
@@ -397,7 +397,7 @@ class FontRepository(
                 _importProgress.value = err
                 return@withContext err
             }
-            val existingHashes = _fonts.value.map { it.sha256Hash }.toHashSet()
+            val existingHashes = _fonts.value.filter { !it.isDirectReference }.map { it.sha256Hash }.toHashSet()
             val res = validateAndStoreFontFile(
                 sourceFile = stagedFile,
                 originalName = displayName,
@@ -411,6 +411,175 @@ class FontRepository(
             if (stagedFile.exists()) {
                 runCatching { stagedFile.delete() }
             }
+        }
+    }
+
+    /**
+     * Loads and registers a device-storage font directly from its original path without
+     * copying or persisting it into context.filesDir/imported_fonts.
+     */
+    suspend fun registerDirectFontFromFile(
+        sourceFile: File,
+        originalName: String
+    ): FontImportItemResult = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || !sourceFile.isFile || !sourceFile.canRead() || sourceFile.length() <= 0L) {
+            return@withContext FontImportItemResult(originalName, FontImportStatus.INVALID, "Not available in device")
+        }
+        val sha = runCatching { TrueTypeTableParser.sha256Hex(sourceFile) }.getOrNull()
+        if (sha.isNullOrBlank()) {
+            return@withContext FontImportItemResult(originalName, FontImportStatus.INVALID, "Not available in device")
+        }
+
+        val canonicalSrc = runCatching { sourceFile.canonicalPath }.getOrElse { sourceFile.absolutePath }
+        val existingMatch = _fonts.value.firstOrNull { meta ->
+            val metaFile = File(meta.storagePath)
+            val metaCanon = runCatching { metaFile.canonicalPath }.getOrElse { meta.storagePath }
+            (meta.sha256Hash == sha || metaCanon == canonicalSrc) && metaFile.exists() && metaFile.canRead()
+        }
+        if (existingMatch != null) {
+            renderEngine.registerFonts(listOf(existingMatch))
+            _selectedFontId.value = existingMatch.id
+            return@withContext FontImportItemResult(
+                fileName = originalName,
+                status = FontImportStatus.IMPORTED,
+                message = "Loaded ${existingMatch.displayName} directly",
+                fontMetadata = existingMatch
+            )
+        }
+
+        val inspection = TrueTypeTableParser.inspectFile(
+            file = sourceFile,
+            fallbackName = originalName,
+            unwrappedTargetFile = null,
+            precomputedSha256 = sha
+        )
+        if (!inspection.isValid) {
+            return@withContext FontImportItemResult(
+                fileName = originalName,
+                status = if (inspection.format == FontFormat.WOFF2) FontImportStatus.UNSUPPORTED else FontImportStatus.INVALID,
+                message = inspection.errorReason ?: "Invalid or unsupported font."
+            )
+        }
+
+        val id = "direct:${inspection.sha256.take(12)}_${canonicalSrc.hashCode().toUInt().toString(16)}"
+        val summary = buildString {
+            append("${inspection.classification.badgeName} • ${inspection.format.label} • ${inspection.glyphCount} glyphs")
+            if (inspection.bitmapStrikePpem.isNotEmpty()) {
+                append(" • ${inspection.bitmapStrikePpem.max()}px strike")
+            }
+        }
+        val meta = FontMetadata(
+            id = id,
+            displayName = inspection.displayName,
+            fileName = originalName,
+            source = FontSource.IMPORTED,
+            format = inspection.format,
+            classification = inspection.classification,
+            colorTableType = inspection.colorTableType,
+            tableTags = inspection.tableTags,
+            glyphCount = inspection.glyphCount,
+            unicodeCoverageCount = inspection.unicodeCoverageCount,
+            hasEmojiCoverage = inspection.hasEmojiCoverage,
+            bitmapStrikePpem = inspection.bitmapStrikePpem,
+            sha256Hash = inspection.sha256,
+            fileSizeBytes = sourceFile.length(),
+            storagePath = sourceFile.absolutePath,
+            renderablePath = sourceFile.absolutePath,
+            isDefaultMandatory = false,
+            compatibilityWarnings = inspection.warnings,
+            isValid = true,
+            statusSummary = summary,
+            isDirectReference = true
+        )
+
+        val current = _fonts.value.filterNot { it.id == meta.id || (it.isDirectReference && it.sha256Hash == meta.sha256Hash) }
+        renderEngine.registerFonts(listOf(meta))
+        _fonts.value = current + meta
+        _selectedFontId.value = meta.id
+        FontImportItemResult(
+            fileName = originalName,
+            status = FontImportStatus.IMPORTED,
+            message = "Loaded ${meta.displayName} directly",
+            fontMetadata = meta
+        )
+    }
+
+    /**
+     * Direct-loads a font referenced by a content:// Uri without copying into context.filesDir.
+     */
+    suspend fun registerDirectFontFromUri(
+        uri: Uri,
+        displayName: String
+    ): FontImportItemResult = withContext(Dispatchers.IO) {
+        val tempProbe = File(context.cacheDir, "direct_font_probe_${UUID.randomUUID()}.ttf")
+        try {
+            val stats = streamUriToFile(uri, tempProbe)
+                ?: return@withContext FontImportItemResult(displayName, FontImportStatus.INVALID, "Not available in device")
+            if (stats.totalBytes <= 0L) {
+                return@withContext FontImportItemResult(displayName, FontImportStatus.INVALID, "Not available in device")
+            }
+            val inspection = TrueTypeTableParser.inspectFile(
+                file = tempProbe,
+                fallbackName = displayName,
+                unwrappedTargetFile = null,
+                precomputedSha256 = stats.sha256
+            )
+            if (!inspection.isValid) {
+                return@withContext FontImportItemResult(
+                    fileName = displayName,
+                    status = FontImportStatus.INVALID,
+                    message = inspection.errorReason ?: "Invalid or unsupported font."
+                )
+            }
+            val id = "direct_uri:${inspection.sha256.take(12)}_${uri.toString().hashCode().toUInt().toString(16)}"
+            val loadedTypeface = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    val nativeFont = android.graphics.fonts.Font.Builder(pfd).build()
+                    val family = android.graphics.fonts.FontFamily.Builder(nativeFont).build()
+                    android.graphics.Typeface.CustomFallbackBuilder(family).build()
+                }
+            }.getOrNull() ?: runCatching {
+                android.graphics.Typeface.createFromFile(tempProbe)
+            }.getOrNull()
+
+            if (loadedTypeface != null) {
+                renderEngine.registerDirectTypeface(id, loadedTypeface)
+            }
+            val meta = FontMetadata(
+                id = id,
+                displayName = inspection.displayName,
+                fileName = displayName,
+                source = FontSource.IMPORTED,
+                format = inspection.format,
+                classification = inspection.classification,
+                colorTableType = inspection.colorTableType,
+                tableTags = inspection.tableTags,
+                glyphCount = inspection.glyphCount,
+                unicodeCoverageCount = inspection.unicodeCoverageCount,
+                hasEmojiCoverage = inspection.hasEmojiCoverage,
+                bitmapStrikePpem = inspection.bitmapStrikePpem,
+                sha256Hash = inspection.sha256,
+                fileSizeBytes = stats.totalBytes,
+                storagePath = "",
+                renderablePath = null,
+                isDefaultMandatory = false,
+                compatibilityWarnings = inspection.warnings,
+                isValid = true,
+                statusSummary = "${inspection.classification.badgeName} • ${inspection.format.label} • ${inspection.glyphCount} glyphs",
+                isDirectReference = true
+            )
+            val current = _fonts.value.filterNot { it.id == meta.id || (it.isDirectReference && it.sha256Hash == meta.sha256Hash) }
+            renderEngine.registerFonts(listOf(meta))
+            _fonts.value = current + meta
+            _selectedFontId.value = meta.id
+            FontImportItemResult(
+                fileName = displayName,
+                status = FontImportStatus.IMPORTED,
+                message = "Loaded ${meta.displayName} directly",
+                fontMetadata = meta
+            )
+        } finally {
+            runCatching { tempProbe.delete() }
         }
     }
 
@@ -627,11 +796,14 @@ class FontRepository(
     private fun finalizeImportBatch(sourceLabel: String, results: List<FontImportItemResult>) {
         val newlyImported = results.mapNotNull { it.fontMetadata }
         if (newlyImported.isNotEmpty()) {
-            val current = _fonts.value.toMutableList()
+            val newHashes = newlyImported.map { it.sha256Hash }.toSet()
+            val current = _fonts.value
+                .filterNot { it.isDirectReference && it.sha256Hash in newHashes }
+                .toMutableList()
             current.addAll(newlyImported)
             renderEngine.registerFonts(newlyImported)
             _fonts.value = current
-            saveImportedRegistry(current.filter { it.source == FontSource.IMPORTED })
+            saveImportedRegistry(current.filter { it.source == FontSource.IMPORTED && !it.isDirectReference })
             newlyImported.firstOrNull { !it.hasEmojiAndColorGraphics() }?.let { regularFont ->
                 _selectedFontId.value = regularFont.id
             }
@@ -672,15 +844,26 @@ class FontRepository(
         val target = _fonts.value.firstOrNull { it.id == fontId } ?: return@withContext false
         if (target.isDefaultMandatory || target.source == FontSource.BUNDLED) return@withContext false
 
-        runCatching { File(target.storagePath).delete() }
-        target.renderablePath?.let { path ->
-            if (path != target.storagePath) runCatching { File(path).delete() }
+        if (!target.isDirectReference) {
+            val importedCanon = runCatching { importedDir.canonicalPath }.getOrNull()
+            val storageCanon = runCatching { File(target.storagePath).canonicalPath }.getOrNull()
+            if (importedCanon != null && storageCanon != null && storageCanon.startsWith(importedCanon + File.separator)) {
+                runCatching { File(target.storagePath).delete() }
+            }
+            target.renderablePath?.let { path ->
+                val renderCanon = runCatching { File(path).canonicalPath }.getOrNull()
+                if (path != target.storagePath && importedCanon != null && renderCanon != null &&
+                    renderCanon.startsWith(importedCanon + File.separator)
+                ) {
+                    runCatching { File(path).delete() }
+                }
+            }
         }
         renderEngine.evictFont(fontId)
 
         val remaining = _fonts.value.filterNot { it.id == fontId }
         _fonts.value = remaining
-        saveImportedRegistry(remaining.filter { it.source == FontSource.IMPORTED })
+        saveImportedRegistry(remaining.filter { it.source == FontSource.IMPORTED && !it.isDirectReference })
         if (_selectedFontId.value == fontId) {
             _selectedFontId.value = SYSTEM_DEFAULT_FONT_ID
         }

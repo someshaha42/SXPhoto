@@ -820,6 +820,244 @@ class UniversalImportTest {
         }
     }
 
+    @Test
+    fun directRunLoadsOnnxTtfAndZipFromOriginalStorageWithoutCopyingToDataFolder() {
+        val sandboxRoot = createTempSandbox("direct_run_no_copy")
+        try {
+            val downloads = File(sandboxRoot, "Downloads").apply { mkdirs() }
+            val importedFontsDir = File(context.filesDir, "imported_fonts")
+            val importedModelsDir = File(context.filesDir, "onnx_models")
+            importedFontsDir.deleteRecursively()
+            importedModelsDir.deleteRecursively()
+
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val zipTtfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap", "name"))
+            val onnxBytes = buildMinimalOnnxModelProto("input", 320L, 320L)
+            val zipOnnxBytes = buildMinimalOnnxModelProto("pixel_values", 512L, 512L)
+
+            val origTtf = File(downloads, "DirectFont.ttf").apply { writeBytes(ttfBytes) }
+            val origOnnx = File(downloads, "direct_rmbg.onnx").apply { writeBytes(onnxBytes) }
+            val origOnnxData = File(downloads, "direct_rmbg.onnx.data").apply { writeBytes(ByteArray(64) { 0x1B }) }
+            val origZip = File(downloads, "DirectBundle.zip").apply {
+                writeZipEntries(
+                    mapOf(
+                        "fonts/ZipDirectFont.ttf" to zipTtfBytes,
+                        "models/zip_rmbg.onnx" to zipOnnxBytes
+                    )
+                )
+            }
+
+            val vm = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            }
+            kotlinx.coroutines.runBlocking {
+                vm.fontRepository.initialize()
+                vm.bgModelRepository.initialize()
+            }
+            val initialFonts = vm.fonts.value.size
+            val initialModels = vm.bgModels.value.size
+
+            // 1. Direct tap on .ttf -> loads directly from origTtf without copying to filesDir/imported_fonts
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val ttfItem = vm.universalImportState.value.fontItems.first { it.displayName == origTtf.name }
+            vm.importUniversalItem(ttfItem)
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 1, vm.fonts.value.size)
+            val loadedDirectFont = vm.fonts.value.first { it.fileName == origTtf.name }
+            assertTrue(loadedDirectFont.isDirectReference)
+            assertEquals(origTtf.absolutePath, loadedDirectFont.storagePath)
+            assertEquals(loadedDirectFont.id, vm.fontRepository.selectedFontId.value)
+            assertFalse(
+                "Direct-run TTF must NOT copy font into filesDir/imported_fonts",
+                importedFontsDir.walkTopDown().any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
+            )
+            assertFalse(File(importedFontsDir, "registry.json").exists())
+
+            // 2. Direct tap on .onnx -> loads directly from origOnnx without copying to filesDir/onnx_models
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val onnxItem = vm.universalImportState.value.onnxItems.first { it.displayName == origOnnx.name }
+            vm.importUniversalItem(onnxItem)
+            awaitBrowserReady(vm)
+
+            assertEquals(initialModels + 1, vm.bgModels.value.size)
+            val loadedDirectModel = vm.bgModels.value.first { it.fileName == origOnnx.name }
+            assertTrue(loadedDirectModel.isDirectReference)
+            assertEquals(origOnnx.absolutePath, loadedDirectModel.filePath)
+            assertEquals(loadedDirectModel.id, vm.selectedBgModelId.value)
+            assertFalse(
+                "Direct-run ONNX must NOT copy model into filesDir/onnx_models",
+                importedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
+            )
+            assertFalse(File(importedModelsDir, "registry.json").exists())
+
+            // Deleting a direct-run reference from in-app list must NEVER delete original device files
+            kotlinx.coroutines.runBlocking {
+                vm.fontRepository.deleteImportedFont(loadedDirectFont.id)
+                vm.bgModelRepository.deleteImportedModel(loadedDirectModel.id)
+            }
+            assertTrue(origTtf.exists())
+            assertTrue(origOnnx.exists())
+            assertTrue(origOnnxData.exists())
+
+            // 3. Direct tap on .zip -> operates directly without copying .zip or adding into filesDir Data Folder
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val zipItem = vm.universalImportState.value.archiveItems.first { it.displayName == origZip.name }
+            vm.importUniversalItem(zipItem)
+            awaitBrowserReady(vm)
+
+            assertEquals(initialFonts + 1, vm.fonts.value.size)
+            assertEquals(initialModels + 1, vm.bgModels.value.size)
+            assertFalse(
+                importedFontsDir.walkTopDown().any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
+            )
+            assertFalse(
+                importedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
+            )
+            assertFalse(
+                context.filesDir.walkTopDown().any { it.isFile && it.extension.equals("zip", ignoreCase = true) }
+            )
+
+            // 4. Checkbox + Import Selected still copies/imports into filesDir as separate optional operation
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+            val ttfCheckItem = vm.universalImportState.value.fontItems.first { it.displayName == origTtf.name }
+            val onnxCheckItem = vm.universalImportState.value.onnxItems.first { it.displayName == origOnnx.name }
+            vm.toggleUniversalSelection(ttfCheckItem.id)
+            vm.toggleUniversalSelection(onnxCheckItem.id)
+            vm.importSelectedUniversalItems()
+            awaitBrowserReady(vm)
+
+            val persistedFont = vm.fonts.value.first { it.fileName == origTtf.name }
+            assertFalse(persistedFont.isDirectReference)
+            assertTrue(File(persistedFont.storagePath).canonicalPath.startsWith(importedFontsDir.canonicalPath))
+
+            val persistedModel = vm.bgModels.value.first { it.fileName == origOnnx.name }
+            assertFalse(persistedModel.isDirectReference)
+            assertTrue(File(persistedModel.filePath).canonicalPath.startsWith(importedModelsDir.canonicalPath))
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun directRunUnavailableOrUnreadableFileShowsExactStatusNotAvailableInDevice() {
+        val sandboxRoot = createTempSandbox("unavailable_file")
+        try {
+            val dl = File(sandboxRoot, "Downloads").apply { mkdirs() }
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            val onnxBytes = buildMinimalOnnxModelProto("input", 256L, 256L)
+
+            val vanishedTtf = File(dl, "Vanished.ttf").apply { writeBytes(ttfBytes) }
+            val vanishedOnnx = File(dl, "vanished.onnx").apply { writeBytes(onnxBytes) }
+            val vanishedZip = File(dl, "vanished.zip").apply {
+                writeZipEntries(mapOf("inside.ttf" to ttfBytes))
+            }
+            val blockedTtf = File(dl, "NoPerm.ttf").apply { writeBytes(ttfBytes) }
+
+            val vm = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            }
+            vm.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm)
+
+            // Simulate files deleted/moved after scan + permission denied on another file
+            assertTrue(vanishedTtf.delete())
+            assertTrue(vanishedOnnx.delete())
+            assertTrue(vanishedZip.delete())
+            blockedTtf.setReadable(false, false)
+
+            val ttfItem = vm.universalImportState.value.fontItems.first { it.displayName == "Vanished.ttf" }
+            vm.importUniversalItem(ttfItem)
+            awaitBrowserReady(vm)
+            assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
+            assertTrue(vm.universalImportState.value.isErrorStatus)
+            assertTrue(vm.universalImportState.value.isVisible)
+
+            val onnxItem = vm.universalImportState.value.onnxItems.first { it.displayName == "vanished.onnx" }
+            vm.importUniversalItem(onnxItem)
+            awaitBrowserReady(vm)
+            assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
+            assertTrue(vm.universalImportState.value.isErrorStatus)
+
+            val zipItem = vm.universalImportState.value.archiveItems.first { it.displayName == "vanished.zip" }
+            vm.importUniversalItem(zipItem)
+            awaitBrowserReady(vm)
+            assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
+            assertTrue(vm.universalImportState.value.isErrorStatus)
+
+            val blockedItem = vm.universalImportState.value.fontItems.first { it.displayName == "NoPerm.ttf" }
+            if (!blockedTtf.canRead()) {
+                vm.importUniversalItem(blockedItem)
+                awaitBrowserReady(vm)
+                assertEquals("Not available in device", vm.universalImportState.value.statusMessage)
+                assertTrue(vm.universalImportState.value.isErrorStatus)
+            }
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun scanRunsOnlyOnceOnFirstOpenAndNeverAutoScansUntilRefreshTapped() {
+        val sandboxRoot = createTempSandbox("scan_once_manual_only")
+        try {
+            val dl = File(sandboxRoot, "Downloads").apply { mkdirs() }
+            val ttfBytes = buildMinimalSfnt(listOf("head", "maxp", "glyf", "cmap"))
+            File(dl, "FirstLaunch.ttf").writeBytes(ttfBytes)
+
+            val browser1 = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            val vm1 = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = browser1
+            }
+
+            // Very first open runs initial scan once
+            vm1.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm1)
+            assertEquals(1, browser1.fullScanCount)
+            assertEquals(0, browser1.incrementalScanCount)
+            assertEquals(listOf("FirstLaunch.ttf"), vm1.universalImportState.value.fontItems.map { it.displayName })
+
+            // Add new file on disk, close & reopen within same session AND across fresh ViewModel instances
+            File(dl, "DownloadedLater.ttf").writeBytes(ttfBytes)
+            vm1.closeUniversalImport()
+            vm1.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm1)
+            assertEquals(1, browser1.fullScanCount)
+            assertEquals(0, browser1.incrementalScanCount)
+
+            val browser2 = UniversalStorageBrowser(context, { true }) { listOf(sandboxRoot) }
+            val vm2 = StudioViewModel(context as Application).apply {
+                allFilesAccessChecker = { true }
+                universalStorageBrowser = browser2
+                incrementalScanCooldownMs = 0L // Even zero cooldown must NOT auto-scan without user tapping Scan button
+            }
+            vm2.openUniversalImport(UniversalImportContext.ALL)
+            awaitBrowserReady(vm2)
+            assertEquals(0, browser2.fullScanCount)
+            assertEquals(0, browser2.incrementalScanCount)
+            assertEquals(listOf("FirstLaunch.ttf"), vm2.universalImportState.value.fontItems.map { it.displayName })
+
+            // Only explicit top-right Scan/Refresh button triggers incremental merge scan
+            vm2.refreshUniversalImportBrowser()
+            awaitBrowserReady(vm2)
+            assertEquals(0, browser2.fullScanCount)
+            assertEquals(1, browser2.incrementalScanCount)
+            assertEquals(
+                setOf("FirstLaunch.ttf", "DownloadedLater.ttf"),
+                vm2.universalImportState.value.fontItems.map { it.displayName }.toSet()
+            )
+        } finally {
+            sandboxRoot.deleteRecursively()
+        }
+    }
+
     private fun createTempSandbox(prefix: String): File {
         return File(context.cacheDir, "univ_test_${prefix}_${UUID.randomUUID()}").apply { mkdirs() }
     }

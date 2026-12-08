@@ -546,7 +546,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             syncPinnedFonts()
             refreshDiagnostics(includeDetails = false)
             refreshSavedMedia()
+            pruneDirectRunCacheDirs()
             loadSavedScanHistoryFromDisk()
+        }
+    }
+
+    private suspend fun pruneDirectRunCacheDirs() = withContext(Dispatchers.IO) {
+        runCatching {
+            context.cacheDir.listFiles()?.forEach { child ->
+                if (child.isDirectory &&
+                    (child.name.startsWith("direct_zip_") || child.name.startsWith("direct_uri_"))
+                ) {
+                    child.deleteRecursively()
+                }
+            }
         }
     }
 
@@ -4131,10 +4144,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _universalImportState.value = _universalImportState.value.copy(
                 isAllFilesAccessGranted = true
             )
-            if (_universalImportState.value.isVisible || !prevState.isGranted) {
-                if (_universalImportState.value.isVisible) {
-                    refreshUniversalImportBrowser()
-                }
+            if (_universalImportState.value.isVisible) {
+                refreshUniversalFileListingOnly()
             }
         } else {
             if (wasGranted) {
@@ -4340,25 +4351,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 fileListing = listing
             )
 
-            val now = System.currentTimeMillis()
-            val grantedNow = allFilesAccessChecker()
-            val permissionExpanded = grantedNow && !meta.scannedWithAllFilesAccess
             val needsInitialScan = !meta.hasCompletedInitialScan
-            val needsIncrementalCheck = meta.hasCompletedInitialScan &&
-                (permissionExpanded || (now - meta.lastIncrementalScanAtMillis) >= incrementalScanCooldownMs)
-
-            if (!needsInitialScan && !needsIncrementalCheck) {
+            if (!needsInitialScan) {
                 _universalImportState.value = _universalImportState.value.copy(isScanning = false)
                 return@launch
             }
 
             _universalImportState.value = _universalImportState.value.copy(isScanning = true)
             val scanResult = withContext(Dispatchers.IO) {
-                if (needsInitialScan) {
-                    universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
-                } else {
-                    universalStorageBrowser.scanIncrementalAndMerge(scanHistoryRepository)
-                }
+                universalStorageBrowser.scanInitialAndSave(scanHistoryRepository)
             }
 
             cachedScanHistory.value = scanResult.allItems
@@ -4458,7 +4459,50 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importUniversalItem(item: ImportableFileItem) {
-        importBatchItems(listOf(item), skippedUnsupportedCount = 0)
+        directRunUniversalItem(item)
+    }
+
+    fun directRunUniversalItem(item: ImportableFileItem) {
+        val currentState = _universalImportState.value
+        if (currentState.isImporting) return
+        val importContext = currentState.context
+        viewModelScope.launch {
+            _universalImportState.value = _universalImportState.value.copy(
+                isImporting = true,
+                importingFileName = item.displayName,
+                statusMessage = null,
+                isErrorStatus = false
+            )
+            val outcome = processDirectRunItem(item, importContext)
+            if (outcome.errorMessage != null) {
+                _statusBanner.value = outcome.errorMessage
+                _universalImportState.value = _universalImportState.value.copy(
+                    isImporting = false,
+                    importingFileName = null,
+                    statusMessage = outcome.errorMessage,
+                    isErrorStatus = true
+                )
+            } else {
+                val summaryParts = buildList {
+                    if (outcome.fontsLoaded > 0) add("${outcome.fontsLoaded} font(s)")
+                    if (outcome.modelsLoaded > 0) add("${outcome.modelsLoaded} ONNX model(s)")
+                }
+                val msg = if (summaryParts.isNotEmpty()) {
+                    "Loaded ${summaryParts.joinToString(" & ")} directly from ${item.displayName}"
+                } else {
+                    "Loaded ${item.displayName} directly"
+                }
+                _statusBanner.value = msg
+                _universalImportState.value = _universalImportState.value.copy(
+                    isVisible = false,
+                    isImporting = false,
+                    importingFileName = null,
+                    selectedItemIds = emptySet(),
+                    statusMessage = msg,
+                    isErrorStatus = false
+                )
+            }
+        }
     }
 
     fun importSelectedUniversalItems() {
@@ -4639,6 +4683,223 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private data class DirectRunOutcome(
+        val fontsLoaded: Int = 0,
+        val modelsLoaded: Int = 0,
+        val errorMessage: String? = null
+    )
+
+    private sealed interface VerifiedSource {
+        data class LocalFile(val file: File) : VerifiedSource
+        data class ContentUri(val uri: Uri) : VerifiedSource
+        data object Unavailable : VerifiedSource
+    }
+
+    private suspend fun verifyImportableFileAvailable(item: ImportableFileItem): VerifiedSource =
+        withContext(Dispatchers.IO) {
+            val rawPath = item.filePath?.takeIf { it.isNotBlank() }
+            if (rawPath != null) {
+                val file = File(rawPath)
+                if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
+                    return@withContext VerifiedSource.Unavailable
+                }
+                val canStreamRead = runCatching {
+                    java.io.FileInputStream(file).use { it.read() != -1 }
+                }.getOrDefault(false)
+                if (!canStreamRead) {
+                    return@withContext VerifiedSource.Unavailable
+                }
+                return@withContext VerifiedSource.LocalFile(file)
+            }
+
+            val rawUri = item.contentUriString?.takeIf { it.isNotBlank() }
+                ?: return@withContext VerifiedSource.Unavailable
+            val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull()
+                ?: return@withContext VerifiedSource.Unavailable
+            val readable = runCatching {
+                context.contentResolver.openInputStream(parsedUri)?.use { inp ->
+                    inp.read() != -1
+                } ?: false
+            }.getOrDefault(false)
+            if (readable) VerifiedSource.ContentUri(parsedUri) else VerifiedSource.Unavailable
+        }
+
+    private suspend fun processDirectRunItem(
+        item: ImportableFileItem,
+        importContext: UniversalImportContext
+    ): DirectRunOutcome {
+        return try {
+            val verified = verifyImportableFileAvailable(item)
+            if (verified is VerifiedSource.Unavailable) {
+                return DirectRunOutcome(errorMessage = "Not available in device")
+            }
+
+            when {
+                item.kind.isArchive -> {
+                    val sourceFile = (verified as? VerifiedSource.LocalFile)?.file
+                    val archiveStamp = sourceFile?.lastModified() ?: item.modifiedAtMillis
+                    val archiveKey = "${(sourceFile?.absolutePath ?: item.id).hashCode().toUInt().toString(16)}_${archiveStamp}_${importContext.name}"
+                    val directZipRoot = File(context.cacheDir, "direct_zip_$archiveKey")
+                    val cachedFontsDir = File(directZipRoot, "fonts")
+                    val cachedModelsDir = File(directZipRoot, "models")
+                    val alreadyExtracted = directZipRoot.exists() &&
+                        ((cachedFontsDir.listFiles()?.isNotEmpty() == true) ||
+                            (cachedModelsDir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }))
+
+                    val outcome = if (alreadyExtracted) {
+                        val existingFonts = cachedFontsDir.walkTopDown()
+                            .filter { it.isFile && it.extension.lowercase(java.util.Locale.ROOT) in ImportableFileKind.STRICT_FONT_EXTENSIONS }
+                            .map { f ->
+                                com.example.importer.ExtractedArchiveCandidate(
+                                    relativePath = f.relativeTo(cachedFontsDir).path,
+                                    file = f,
+                                    displayName = f.name
+                                )
+                            }
+                            .toList()
+                        val existingOnnx = cachedModelsDir.walkTopDown()
+                            .filter { it.isFile && it.extension.lowercase(java.util.Locale.ROOT) == "onnx" && it.length() > 16L }
+                            .toList()
+                        com.example.importer.UniversalArchiveExtractionOutcome(
+                            fontCandidates = existingFonts,
+                            modelExtractionRoot = if (existingOnnx.isNotEmpty()) cachedModelsDir else null,
+                            onnxFiles = existingOnnx
+                        )
+                    } else {
+                        directZipRoot.mkdirs()
+                        val res = withContext(Dispatchers.IO) {
+                            universalArchiveProcessor.extractArchive(
+                                archiveItem = item,
+                                importContext = importContext,
+                                tempWorkRoot = directZipRoot
+                            )
+                        }
+                        if (res.fontCandidates.isEmpty() && res.onnxFiles.isEmpty()) {
+                            runCatching { directZipRoot.deleteRecursively() }
+                        }
+                        res
+                    }
+
+                    var fontsLoadedCount = 0
+                    var firstSelectedFontId: String? = null
+                    for (candidate in outcome.fontCandidates) {
+                        val res = fontRepository.registerDirectFontFromFile(
+                            sourceFile = candidate.file,
+                            originalName = candidate.displayName
+                        )
+                        val meta = res.fontMetadata
+                        if (meta != null) {
+                            fontsLoadedCount++
+                            if (!meta.hasEmojiAndColorGraphics()) {
+                                if (firstSelectedFontId == null) firstSelectedFontId = meta.id
+                            } else if (firstSelectedFontId == null) {
+                                firstSelectedFontId = meta.id
+                            }
+                            if (meta.hasEmojiAndColorGraphics() && _document.value.appEmojiFontId == null) {
+                                setAppEmojiFont(meta.id)
+                            }
+                        }
+                    }
+                    firstSelectedFontId?.let { applyFontGloballyAndToSelection(it) }
+
+                    var modelsLoadedCount = 0
+                    var firstModel: com.example.bgremove.OnnxModelMetadata? = null
+                    var lastModelError: String? = null
+                    for (onnxFile in outcome.onnxFiles) {
+                        val modelRes = bgModelRepository.registerDirectOnnxFromFile(onnxFile, onnxFile.name)
+                        if (modelRes.imported.isNotEmpty()) {
+                            modelsLoadedCount += modelRes.imported.size
+                            if (firstModel == null) firstModel = modelRes.imported.first()
+                        } else if (modelRes.errorMessage != null) {
+                            lastModelError = modelRes.errorMessage
+                        }
+                    }
+                    if (firstModel != null) {
+                        val preloadErr = runCatching {
+                            (backgroundRemover as? com.example.bgremove.OnnxBackgroundRemover)?.preloadDirectSession(firstModel)
+                        }.exceptionOrNull()
+                        if (preloadErr != null) {
+                            if (preloadErr is kotlinx.coroutines.CancellationException) throw preloadErr
+                            bgModelRepository.deleteImportedModel(firstModel.id)
+                            return DirectRunOutcome(errorMessage = preloadErr.message ?: "Failed to load ${firstModel.displayName}")
+                        }
+                        _selectedBgModelId.value = firstModel.id
+                        _bgRemovalStatusText.value = "Loaded $modelsLoadedCount ONNX model(s) directly from ${item.displayName}"
+                    }
+
+                    val err = if (fontsLoadedCount == 0 && modelsLoadedCount == 0) {
+                        lastModelError ?: outcome.errorMessage ?: "No compatible resources found in ${item.displayName}."
+                    } else null
+                    DirectRunOutcome(
+                        fontsLoaded = fontsLoadedCount,
+                        modelsLoaded = modelsLoadedCount,
+                        errorMessage = err
+                    )
+                }
+
+                item.kind.isFont -> {
+                    if (importContext == UniversalImportContext.MODELS_ONLY) {
+                        return DirectRunOutcome(
+                            errorMessage = "Font files (.ttf) cannot be opened in Model mode."
+                        )
+                    }
+                    val res = when (verified) {
+                        is VerifiedSource.LocalFile ->
+                            fontRepository.registerDirectFontFromFile(verified.file, item.displayName)
+                        is VerifiedSource.ContentUri ->
+                            fontRepository.registerDirectFontFromUri(verified.uri, item.displayName)
+                        VerifiedSource.Unavailable ->
+                            return DirectRunOutcome(errorMessage = "Not available in device")
+                    }
+                    val meta = res.fontMetadata
+                    if (meta == null) {
+                        return DirectRunOutcome(errorMessage = res.message)
+                    }
+                    applyFontGloballyAndToSelection(meta.id)
+                    if (meta.hasEmojiAndColorGraphics() && _document.value.appEmojiFontId == null) {
+                        setAppEmojiFont(meta.id)
+                    }
+                    DirectRunOutcome(fontsLoaded = 1)
+                }
+
+                item.kind.isModel -> {
+                    if (importContext == UniversalImportContext.FONTS_ONLY) {
+                        return DirectRunOutcome(
+                            errorMessage = "ONNX model files cannot be opened in Font mode."
+                        )
+                    }
+                    val res = when (verified) {
+                        is VerifiedSource.LocalFile ->
+                            bgModelRepository.registerDirectOnnxFromFile(verified.file, item.displayName)
+                        is VerifiedSource.ContentUri -> {
+                            val ephemeralDir = File(context.cacheDir, "direct_uri_${item.id.hashCode().toUInt().toString(16)}")
+                            bgModelRepository.registerDirectOnnxFromUri(verified.uri, item.displayName, ephemeralDir)
+                        }
+                        VerifiedSource.Unavailable ->
+                            return DirectRunOutcome(errorMessage = "Not available in device")
+                    }
+                    val model = res.imported.firstOrNull()
+                        ?: return DirectRunOutcome(errorMessage = res.errorMessage ?: "Failed to load ${item.displayName}.")
+
+                    val preloadErr = runCatching {
+                        (backgroundRemover as? com.example.bgremove.OnnxBackgroundRemover)?.preloadDirectSession(model)
+                    }.exceptionOrNull()
+                    if (preloadErr != null) {
+                        bgModelRepository.deleteImportedModel(model.id)
+                        return DirectRunOutcome(errorMessage = preloadErr.message ?: "Failed to load ${item.displayName}.")
+                    }
+                    _selectedBgModelId.value = model.id
+                    _bgRemovalStatusText.value = "Loaded ONNX model directly: ${model.displayName}"
+                    DirectRunOutcome(modelsLoaded = 1)
+                }
+
+                else -> DirectRunOutcome(errorMessage = "Unsupported file: ${item.displayName}")
+            }
+        } catch (t: Throwable) {
+            DirectRunOutcome(errorMessage = t.localizedMessage ?: "Failed to open ${item.displayName}")
+        }
+    }
+
     private data class SingleImportOutcome(
         val fontsImported: Int = 0,
         val duplicateFonts: Int = 0,
@@ -4651,6 +4912,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         importContext: UniversalImportContext
     ): SingleImportOutcome {
         return try {
+            val verified = verifyImportableFileAvailable(item)
+            if (verified is VerifiedSource.Unavailable) {
+                return SingleImportOutcome(errorMessage = "Not available in device")
+            }
             when {
                 item.kind.isArchive -> {
                     val tempWorkRoot = File(context.cacheDir, "univ_extract_${UUID.randomUUID()}")
@@ -4722,15 +4987,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             errorMessage = "Font files (.ttf) cannot be imported in Model mode."
                         )
                     }
-                    val progress = if (item.filePath != null) {
-                        fontRepository.importLocalFontCandidates(
-                            candidates = listOf(Triple(File(item.filePath), item.displayName, false)),
+                    val progress = when (verified) {
+                        is VerifiedSource.LocalFile -> fontRepository.importLocalFontCandidates(
+                            candidates = listOf(Triple(verified.file, item.displayName, false)),
                             sourceLabel = "Font: ${item.displayName}"
                         )
-                    } else if (item.contentUriString != null) {
-                        fontRepository.importStrictFontUri(Uri.parse(item.contentUriString), item.displayName)
-                    } else {
-                        null
+                        is VerifiedSource.ContentUri ->
+                            fontRepository.importStrictFontUri(verified.uri, item.displayName)
+                        VerifiedSource.Unavailable -> null
                     }
                     syncPinnedFonts()
                     refreshDiagnostics(includeDetails = false)
@@ -4869,6 +5133,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val sourceUri = targetLayer.originalBeforeBgRemoveUri ?: targetLayer.uriString
         val preChosenModel = allModels.firstOrNull { it.id == (overrideModelId ?: _selectedBgModelId.value) }
             ?: allModels.firstOrNull()
+        if (preChosenModel != null && backgroundRemover is OnnxBackgroundRemover) {
+            val mf = File(preChosenModel.filePath)
+            if (!mf.exists() || !mf.isFile || !mf.canRead()) {
+                _bgRemovalStatusText.value = "Not available in device"
+                _statusBanner.value = "Not available in device"
+                return
+            }
+        }
         val isWarmSession = preChosenModel != null &&
             (backgroundRemover as? OnnxBackgroundRemover)?.isSessionCached(preChosenModel) == true
         val estSourcePixels = targetLayer.originalWidth.coerceAtLeast(256).toLong() *

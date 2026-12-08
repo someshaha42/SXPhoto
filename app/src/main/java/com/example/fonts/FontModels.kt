@@ -59,7 +59,8 @@ data class FontMetadata(
     val compatibilityWarnings: List<String> = emptyList(),
     val isValid: Boolean = true,
     val statusSummary: String = "",
-    val importedAtMillis: Long = System.currentTimeMillis()
+    val importedAtMillis: Long = System.currentTimeMillis(),
+    val isDirectReference: Boolean = false
 ) {
     fun isEmojiCapableFont(): Boolean {
         return colorTableType != ColorTableType.NONE ||
