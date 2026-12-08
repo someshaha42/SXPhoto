@@ -49,7 +49,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -247,11 +249,9 @@ fun EditorCanvasViewport(
     val liveOnDrawEnd by rememberUpdatedState(onDrawStrokeEnd)
     val liveOnDrawCancel by rememberUpdatedState(onDrawStrokeCancel)
     val directTouchState = remember { DirectTouchLayerState() }
-    SideEffect {
-        directTouchState.instantSelectedLayerId = document.selectedLayerId
-    }
     val viewportDensity = LocalDensity.current.density
 
+    CompositionLocalProvider(LocalDirectTouchLayerState provides directTouchState) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -266,30 +266,34 @@ fun EditorCanvasViewport(
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                                 var totalPan = Offset.Zero
                                 var pastSlop = false
-                                var childConsumedOrMulti = down.isConsumed
+                                var childConsumedOrMulti = down.isConsumed || currentEvent.changes.count { it.pressed } >= 2
                                 var releasedChange: PointerInputChange? = null
                                 while (true) {
                                     val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                                    if (event.changes.count { it.pressed } >= 2 || event.changes.any { it.isConsumed }) {
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2 || event.changes.any { it.isConsumed }) {
                                         childConsumedOrMulti = true
-                                        break
                                     }
-                                    val active = event.changes.firstOrNull { it.id == down.id }
-                                        ?: event.changes.firstOrNull()
-                                    if (active == null || !active.pressed) {
+                                    if (pressedCount == 0) {
+                                        val active = event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
                                         if (active != null && !active.isConsumed) {
                                             releasedChange = active
                                         }
                                         break
                                     }
-                                    totalPan += (active.position - active.previousPosition)
-                                    if (totalPan.getDistance() >= viewConfiguration.touchSlop) {
-                                        pastSlop = true
+                                    val active = event.changes.firstOrNull { it.id == down.id && it.pressed }
+                                        ?: event.changes.firstOrNull { it.pressed }
+                                    if (active != null) {
+                                        totalPan += (active.position - active.previousPosition)
+                                        if (totalPan.getDistance() >= viewConfiguration.touchSlop) {
+                                            pastSlop = true
+                                        }
                                     }
                                 }
                                 if (!childConsumedOrMulti && !pastSlop && releasedChange != null) {
                                     releasedChange.consume()
-                                    directTouchState.instantSelectedLayerId = null
+                                    directTouchState.lastTapLayerId = null
                                     onEmptyCanvasTap()
                                 }
                             }
@@ -297,15 +301,25 @@ fun EditorCanvasViewport(
                 } else if (!isEyedropperActive && !isDrawMode) {
                     val allowViewportTransform = !isCropMode
                     Modifier
-                        // Viewport-wide 2-finger anchor-based pinch-zoom for touched (selected or unselected) or currently selected object (canvas itself stays locked at 1x)
+                        // Stage-2 Viewport 2-finger anchor-based pinch-zoom:
+                        // Strictly operates ONLY on an object that was ALREADY selected when this gesture started.
+                        // Never selects an unselected object on pointer down and never steals identity mid-gesture.
                         .pointerInput(isZoomMode, isEyedropperActive, isCropMode) {
                             if (!allowViewportTransform) return@pointerInput
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                directTouchState.suppressTapUntilAllUp = false
+                                directTouchState.beginNewGestureSession(
+                                    selectedId = liveSelectedId,
+                                    selectedSet = liveSelectedSet
+                                )
+                                val initialPressed = currentEvent.changes.count { it.pressed }
+                                if (initialPressed >= 2) {
+                                    directTouchState.maxSimultaneousPointers = maxOf(directTouchState.maxSimultaneousPointers, initialPressed)
+                                    directTouchState.suppressTapUntilAllUp = true
+                                    directTouchState.lastTapLayerId = null
+                                }
                                 var twoFingerLayerActive = false
                                 var hadTwoFingerZoomThisGesture = false
-                                var latchedPinchTargetId: String? = null
                                 var prevPinchIds = emptySet<PointerId>()
                                 var prevPinchCentroid: Offset? = null
                                 var prevPinchSpan: Float? = null
@@ -314,22 +328,36 @@ fun EditorCanvasViewport(
                                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                                         val pressedChanges = event.changes.filter { it.pressed }
                                         val pressedCount = pressedChanges.size
-                                        val resolvedTargetId = latchedPinchTargetId
-                                            ?: directTouchState.activeLayerId
-                                            ?: liveSelectedId
-                                        val isTargetInSelectionMode = resolvedTargetId != null && (
-                                            resolvedTargetId == liveSelectedId ||
-                                                resolvedTargetId == directTouchState.instantSelectedLayerId ||
-                                                resolvedTargetId in liveSelectedSet
-                                            )
-                                        val targetLayer = if (isTargetInSelectionMode) {
-                                            StudioViewModel.findLayerRecursive(liveLayers, resolvedTargetId)
-                                        } else null
-                                        if (pressedCount >= 2 && resolvedTargetId != null && targetLayer != null && !targetLayer.locked) {
+                                        if (pressedCount > directTouchState.maxSimultaneousPointers) {
+                                            directTouchState.maxSimultaneousPointers = pressedCount
+                                        }
+                                        if (pressedCount >= 2) {
                                             directTouchState.suppressTapUntilAllUp = true
+                                            directTouchState.lastTapLayerId = null
+                                        }
+
+                                        val sessionSelectedId = directTouchState.sessionStartSelectedId
+                                        val activeTargetId = directTouchState.activeTouchTargetId
+                                        val touchStartedOnDifferentLayer =
+                                            activeTargetId != null &&
+                                                activeTargetId != sessionSelectedId &&
+                                                activeTargetId !in directTouchState.sessionStartSelectedSet
+
+                                        val eligiblePinchTargetId: String? = when {
+                                            directTouchState.claimedByHandle -> null
+                                            directTouchState.latchedTransformLayerId != null -> directTouchState.latchedTransformLayerId
+                                            sessionSelectedId != null && !touchStartedOnDifferentLayer -> sessionSelectedId
+                                            else -> null
+                                        }
+
+                                        val targetLayer = eligiblePinchTargetId?.let {
+                                            StudioViewModel.findLayerRecursive(liveLayers, it)
+                                        }
+
+                                        if (pressedCount >= 2 && eligiblePinchTargetId != null && targetLayer != null && !targetLayer.locked) {
                                             hadTwoFingerZoomThisGesture = true
-                                            if (latchedPinchTargetId == null) {
-                                                latchedPinchTargetId = resolvedTargetId
+                                            if (directTouchState.latchedTransformLayerId == null) {
+                                                directTouchState.latchedTransformLayerId = eligiblePinchTargetId
                                             }
                                             if (!twoFingerLayerActive) {
                                                 twoFingerLayerActive = true
@@ -366,7 +394,7 @@ fun EditorCanvasViewport(
                                                 val safeW = canvasBoxWpx.coerceAtLeast(1f)
                                                 val safeH = canvasBoxHpx.coerceAtLeast(1f)
                                                 val locks = liveLocks
-                                                if (liveEditingFillMedia && resolvedTargetId == liveSelectedId && hasActiveTextureRecursive(targetLayer)) {
+                                                if (liveEditingFillMedia && eligiblePinchTargetId == sessionSelectedId && hasActiveTextureRecursive(targetLayer)) {
                                                     val rot = event.calculateRotation()
                                                     if (zoom != 1f || rot != 0f || pan != Offset.Zero) {
                                                         val span = min(safeW, safeH).coerceAtLeast(48f) * targetLayer.scale.coerceAtLeast(0.2f)
@@ -391,7 +419,7 @@ fun EditorCanvasViewport(
                                                     val panDxNorm = (pan.x / safeCanvasZ) / safeW
                                                     val panDyNorm = (pan.y / safeCanvasZ) / safeH
                                                     onPinchZoomAnchored(
-                                                        resolvedTargetId,
+                                                        eligiblePinchTargetId,
                                                         zoom,
                                                         focalRelXNorm,
                                                         focalRelYNorm,
@@ -403,9 +431,8 @@ fun EditorCanvasViewport(
                                                 prevPinchSpan = curSpan
                                             }
                                             event.changes.forEach { it.consume() }
-                                        } else if (pressedCount >= 2 && resolvedTargetId == null) {
-                                            // Canvas zoom & pan are permanently locked: consume 2-finger pinch on empty canvas without zooming/moving canvas
-                                            directTouchState.suppressTapUntilAllUp = true
+                                        } else if (pressedCount >= 2 && !directTouchState.claimedByHandle) {
+                                            // Multi-touch on unselected object or empty canvas: consume without zooming/selecting
                                             prevPinchIds = emptySet()
                                             prevPinchCentroid = null
                                             prevPinchSpan = null
@@ -414,10 +441,9 @@ fun EditorCanvasViewport(
                                             prevPinchIds = emptySet()
                                             prevPinchCentroid = null
                                             prevPinchSpan = null
-                                            latchedPinchTargetId = null
                                             if (twoFingerLayerActive) {
                                                 // Second finger lifted while first finger remains down:
-                                                // Return control to child 1-finger move seamlessly without jump.
+                                                // Return control seamlessly to 1-finger move on the same latched object.
                                                 twoFingerLayerActive = false
                                                 event.changes.forEach { change ->
                                                     if (!change.pressed) change.consume()
@@ -426,14 +452,14 @@ fun EditorCanvasViewport(
                                         }
                                     } while (event.changes.any { it.pressed })
                                 } finally {
-                                    directTouchState.activeLayerId = null
                                     if (twoFingerLayerActive || hadTwoFingerZoomThisGesture) {
                                         onEndTransformTransaction()
                                     }
                                 }
                             }
                         }
-                        // Main-pass: quick-tap empty canvas dismisses selection; 1-finger drag when selected acts as trackpad (strictly axis-locked cardinal move) or pans active fill-media texture
+                        // Main-pass: completed quick single-finger tap on empty canvas deselects;
+                        // 1-finger drag when an object is ALREADY selected acts as trackpad (strictly locked to that selected object).
                         .pointerInput(isZoomMode, isEyedropperActive, isCropMode) {
                             val safeDensity = viewportDensity.coerceAtLeast(1f)
                             val initialDragSlopPx = maxOf(viewConfiguration.touchSlop, 8f * safeDensity)
@@ -444,16 +470,19 @@ fun EditorCanvasViewport(
                                 var totalPan = Offset.Zero
                                 var pastDragSlop = false
                                 var pastTapSlop = false
-                                var childConsumedOrMulti = down.isConsumed
+                                var childConsumedOrMulti = down.isConsumed || currentEvent.changes.count { it.pressed } >= 2
                                 var releasedChange: PointerInputChange? = null
+                                var allReleasedCleanly = false
                                 var gestureStarted = false
                                 var trackpadMode = false
                                 var lockedAxis = DragAxis.NONE
                                 var trackpadAxisSwitchPx = 0f
 
                                 fun dispatchTrackpadMove(dxScreen: Float, dyScreen: Float) {
-                                    val curTargetId = liveSelectedId ?: return
-                                    val curTarget = liveSelectedLayer ?: return
+                                    val curTargetId = directTouchState.latchedTransformLayerId
+                                        ?: directTouchState.sessionStartSelectedId
+                                        ?: return
+                                    val curTarget = StudioViewModel.findLayerRecursive(liveLayers, curTargetId) ?: return
                                     if (curTarget.locked || liveLocks.positionLocked) return
                                     val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
                                     val safeW = canvasBoxWpx.coerceAtLeast(1f)
@@ -473,64 +502,75 @@ fun EditorCanvasViewport(
                                     while (true) {
                                         val event = awaitPointerEvent(pass = PointerEventPass.Main)
                                         val pressedCount = event.changes.count { it.pressed }
-                                        if (pressedCount >= 2) {
+                                        if (pressedCount >= 2 || directTouchState.maxSimultaneousPointers > 1) {
                                             childConsumedOrMulti = true
-                                            break
+                                            directTouchState.suppressTapUntilAllUp = true
+                                            directTouchState.lastTapLayerId = null
                                         }
-                                        if (!gestureStarted && event.changes.any { it.isConsumed }) {
-                                            childConsumedOrMulti = true
-                                            break
-                                        }
-                                        val active = event.changes.firstOrNull { it.id == activeId }
-                                            ?: event.changes.firstOrNull()
-                                        if (active == null || !active.pressed) {
+                                        if (pressedCount == 0) {
+                                            val active = event.changes.firstOrNull { it.id == activeId }
+                                                ?: event.changes.firstOrNull()
                                             if (active != null && !active.isConsumed) {
                                                 releasedChange = active
                                             }
+                                            allReleasedCleanly = !event.changes.any { it.isConsumed }
                                             break
                                         }
+                                        if (pressedCount >= 2) {
+                                            // Wait for all pointers to release without starting trackpad or firing tap
+                                            continue
+                                        }
+                                        if (!gestureStarted && event.changes.any { it.isConsumed }) {
+                                            childConsumedOrMulti = true
+                                            continue
+                                        }
+                                        val active = event.changes.firstOrNull { it.id == activeId && it.pressed }
+                                            ?: event.changes.firstOrNull { it.pressed }
+                                            ?: continue
                                         if (active.isConsumed) {
                                             childConsumedOrMulti = true
-                                            break
+                                            continue
                                         }
 
                                         val delta = active.position - active.previousPosition
                                         if (delta == Offset.Zero) continue
 
-                                        val targetId = liveSelectedId
-                                        val targetLayer = liveSelectedLayer
-                                        val touchStartedOnOtherLayer = directTouchState.activeLayerId != null &&
-                                            directTouchState.activeLayerId != targetId
-                                        val isViewportTexturePan = allowViewportTransform &&
+                                        val sessionSelectedId = directTouchState.sessionStartSelectedId
+                                        val targetId = directTouchState.latchedTransformLayerId ?: sessionSelectedId
+                                        val targetLayer = targetId?.let { StudioViewModel.findLayerRecursive(liveLayers, it) }
+                                        val touchStartedOnOtherLayer = directTouchState.activeTouchTargetId != null &&
+                                            directTouchState.activeTouchTargetId != targetId
+                                        val canViewportTrackpad = allowViewportTransform &&
                                             !touchStartedOnOtherLayer &&
+                                            !directTouchState.claimedByHandle &&
+                                            !directTouchState.suppressTapUntilAllUp &&
+                                            directTouchState.maxSimultaneousPointers <= 1 &&
                                             targetId != null &&
                                             targetLayer != null &&
                                             !targetLayer.locked &&
+                                            !liveLocks.positionLocked
+                                        val isViewportTexturePan = canViewportTrackpad &&
                                             liveEditingFillMedia &&
-                                            hasActiveTextureRecursive(targetLayer) &&
-                                            !liveLocks.positionLocked
-                                        val isViewportTrackpadMove = allowViewportTransform &&
-                                            !touchStartedOnOtherLayer &&
-                                            targetId != null &&
-                                            targetLayer != null &&
-                                            !targetLayer.locked &&
-                                            !liveEditingFillMedia &&
-                                            !liveLocks.positionLocked
+                                            hasActiveTextureRecursive(targetLayer)
+                                        val isViewportTrackpadMove = canViewportTrackpad && !liveEditingFillMedia
 
                                         if (!pastDragSlop) {
                                             totalPan += delta
                                             val dist = totalPan.getDistance()
                                             if (dist >= viewConfiguration.touchSlop) {
                                                 pastTapSlop = true
+                                                directTouchState.suppressTapUntilAllUp = true
+                                                directTouchState.lastTapLayerId = null
                                             }
                                             if (dist >= initialDragSlopPx) {
                                                 pastDragSlop = true
                                                 if (isViewportTexturePan) {
+                                                    directTouchState.latchedTransformLayerId = targetId
                                                     gestureStarted = true
                                                     trackpadMode = false
                                                     onBeginTransformTransaction()
                                                     val span = min(canvasBoxWpx.coerceAtLeast(1f), canvasBoxHpx.coerceAtLeast(1f))
-                                                        .coerceAtLeast(48f) * targetLayer.scale.coerceAtLeast(0.2f)
+                                                        .coerceAtLeast(48f) * targetLayer!!.scale.coerceAtLeast(0.2f)
                                                     val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
                                                     onTransformFillMedia(
                                                         (totalPan.x / safeCanvasZ) / span,
@@ -542,6 +582,7 @@ fun EditorCanvasViewport(
                                                     )
                                                     active.consume()
                                                 } else if (isViewportTrackpadMove) {
+                                                    directTouchState.latchedTransformLayerId = targetId
                                                     gestureStarted = true
                                                     trackpadMode = true
                                                     onBeginTransformTransaction()
@@ -563,7 +604,7 @@ fun EditorCanvasViewport(
                                             if (gestureStarted && !trackpadMode && isViewportTexturePan) {
                                                 active.consume()
                                                 val span = min(canvasBoxWpx.coerceAtLeast(1f), canvasBoxHpx.coerceAtLeast(1f))
-                                                    .coerceAtLeast(48f) * targetLayer.scale.coerceAtLeast(0.2f)
+                                                    .coerceAtLeast(48f) * targetLayer!!.scale.coerceAtLeast(0.2f)
                                                 val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
                                                 onTransformFillMedia(
                                                     (delta.x / safeCanvasZ) / span,
@@ -615,9 +656,18 @@ fun EditorCanvasViewport(
                                             }
                                         }
                                     }
-                                    if (!gestureStarted && !childConsumedOrMulti && !pastTapSlop && releasedChange != null) {
+                                    if (!gestureStarted &&
+                                        !childConsumedOrMulti &&
+                                        !pastTapSlop &&
+                                        allReleasedCleanly &&
+                                        releasedChange != null &&
+                                        !directTouchState.suppressTapUntilAllUp &&
+                                        directTouchState.maxSimultaneousPointers <= 1 &&
+                                        directTouchState.activeTouchTargetId == null &&
+                                        !directTouchState.claimedByHandle
+                                    ) {
                                         releasedChange.consume()
-                                        directTouchState.instantSelectedLayerId = null
+                                        directTouchState.lastTapLayerId = null
                                         onEmptyCanvasTap()
                                     }
                                 } finally {
@@ -927,6 +977,7 @@ fun EditorCanvasViewport(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1141,6 +1192,7 @@ private fun RenderCanvasLayerNode(
 
     val liveTargetLayer by rememberUpdatedState(interactiveTarget)
     val liveChildLayer by rememberUpdatedState(layer)
+    val liveIsTextLayer by rememberUpdatedState(interactiveTarget is TextLayer)
     val livePrimarySelectedId by rememberUpdatedState(primarySelectedId)
     val liveSelectedSet by rememberUpdatedState(selectedSet)
     val liveOnLayerTapped by rememberUpdatedState(onLayerTapped)
@@ -1148,96 +1200,100 @@ private fun RenderCanvasLayerNode(
     val liveLocks by rememberUpdatedState(transformLocks)
     val liveCanvasZoom by rememberUpdatedState(canvasZoom)
     val liveParentScale by rememberUpdatedState(parentScale)
-    val isTargetInSelectionMode: () -> Boolean = {
+    val isTargetCurrentlySelected: () -> Boolean = {
         !effectiveLocked && (
-            directTouchState?.instantSelectedLayerId == interactiveTargetId ||
-                livePrimarySelectedId == interactiveTargetId ||
+            livePrimarySelectedId == interactiveTargetId ||
                 interactiveTargetId in liveSelectedSet
             )
     }
 
-    // Gesture-only interaction:
-    // - Touch-down immediately enters selection mode on the touched object
-    // - Only the object in selection mode can move (1 finger, axis-locked) or zoom (2 fingers)
+    // Strict Two-Stage interaction:
+    // - STAGE 1 (First Tap — Selection Only): Pointer down NEVER selects or transforms.
+    //   Wait until ALL pointers are released; select only if single-pointer movement remained within touchSlop.
+    // - STAGE 2 (Subsequent Gesture — Transformation): Once already selected, 1-finger drag moves (axis-locked)
+    //   and 2-finger pinch zooms with identity strictly latched for the entire gesture session.
     val bodyGestureModifier = if (!isPreviewMirror && isInteractionEnabled && !isZoomMode && !isEyedropperActive && !effectiveLocked) {
         if ((layer is GroupLayer && layer.isExpanded && parentGroup == null) || isBeingCropped) {
             Modifier
         } else if (isFillMediaEditActive) {
-            Modifier.pointerInput(interactiveTargetId, effectiveLocked, baseUnitPx) {
-                if (effectiveLocked) return@pointerInput
-                detectScaleAwareTransformGestures(
-                    effectiveScaleProvider = {
-                        liveTargetLayer.scale * liveParentScale * liveCanvasZoom
-                    },
-                    onGestureStart = { onBeginTransformTransaction() },
-                    onGestureEnd = { onEndTransformTransaction() }
-                ) { centroid, pan, zoom, rotation ->
-                    val span = (baseUnitPx * 0.72f * liveTargetLayer.scale.coerceAtLeast(0.15f)).coerceAtLeast(32f)
-                    val w = size.width.coerceAtLeast(1).toFloat()
-                    val h = size.height.coerceAtLeast(1).toFloat()
-                    val prevCentroid = centroid - pan
-                    val focalXRatio = (prevCentroid.x - w * 0.5f) / w
-                    val focalYRatio = (prevCentroid.y - h * 0.5f) / h
-                    onTransformFillMedia(pan.x / span, pan.y / span, zoom, rotation, focalXRatio, focalYRatio)
+            Modifier
+                .pointerInput(interactiveTargetId, effectiveLocked, "fillMediaClaim") {
+                    if (effectiveLocked) return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val state = directTouchState ?: return@awaitEachGesture
+                        if (state.activeTouchTargetId == null && state.maxSimultaneousPointers <= 1 && !state.claimedByHandle) {
+                            state.activeTouchTargetId = interactiveTargetId
+                            state.latchedTransformLayerId = interactiveTargetId
+                        }
+                    }
                 }
-            }
+                .pointerInput(interactiveTargetId, effectiveLocked, baseUnitPx) {
+                    if (effectiveLocked) return@pointerInput
+                    detectScaleAwareTransformGestures(
+                        effectiveScaleProvider = {
+                            liveTargetLayer.scale * liveParentScale * liveCanvasZoom
+                        },
+                        onGestureStart = { onBeginTransformTransaction() },
+                        onGestureEnd = { onEndTransformTransaction() }
+                    ) { centroid, pan, zoom, rotation ->
+                        val span = (baseUnitPx * 0.72f * liveTargetLayer.scale.coerceAtLeast(0.15f)).coerceAtLeast(32f)
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val h = size.height.coerceAtLeast(1).toFloat()
+                        val prevCentroid = centroid - pan
+                        val focalXRatio = (prevCentroid.x - w * 0.5f) / w
+                        val focalYRatio = (prevCentroid.y - h * 0.5f) / h
+                        onTransformFillMedia(pan.x / span, pan.y / span, zoom, rotation, focalXRatio, focalYRatio)
+                    }
+                }
         } else {
+            val layerScreenDeltaConverter: (Offset) -> Offset = { localDelta ->
+                val t = liveTargetLayer
+                val c = liveChildLayer
+                val sx = t.scale * t.stretchX * if (parentGroup != null) c.scale * c.stretchX else 1f
+                val sy = t.scale * t.stretchY * if (parentGroup != null) c.scale * c.stretchY else 1f
+                val totalRotDeg = t.rotationDeg + if (parentGroup != null) c.rotationDeg else 0f
+                val unscaledX = localDelta.x * sx
+                val unscaledY = localDelta.y * sy
+                val rad = Math.toRadians(totalRotDeg.toDouble())
+                val dxCanvasPx = (unscaledX * cos(rad) - unscaledY * sin(rad)).toFloat()
+                val dyCanvasPx = (unscaledX * sin(rad) + unscaledY * cos(rad)).toFloat()
+                val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
+                Offset(dxCanvasPx * safeCanvasZ, dyCanvasPx * safeCanvasZ)
+            }
             Modifier
                 .pointerInput(interactiveTargetId, effectiveLocked) {
                     if (effectiveLocked) return@pointerInput
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (directTouchState == null || directTouchState.activeLayerId == null) {
-                            directTouchState?.activeLayerId = interactiveTargetId
-                            if (!isTargetInSelectionMode()) {
-                                directTouchState?.instantSelectedLayerId = interactiveTargetId
-                                liveOnLayerTapped(interactiveTargetId)
+                        val state = directTouchState ?: return@awaitEachGesture
+                        val pressedNow = currentEvent.changes.count { it.pressed }
+                        if (pressedNow >= 2) {
+                            state.suppressTapUntilAllUp = true
+                            state.maxSimultaneousPointers = maxOf(state.maxSimultaneousPointers, pressedNow)
+                        }
+                        if (state.activeTouchTargetId == null && state.maxSimultaneousPointers <= 1 && !state.claimedByHandle) {
+                            state.activeTouchTargetId = interactiveTargetId
+                            val alreadySelected = interactiveTargetId == state.sessionStartSelectedId ||
+                                interactiveTargetId in state.sessionStartSelectedSet
+                            if (alreadySelected && state.latchedTransformLayerId == null) {
+                                state.latchedTransformLayerId = interactiveTargetId
                             }
                         }
                     }
                 }
-                .pointerInput(interactiveTargetId, isEyedropperActive, liveTargetLayer is TextLayer) {
-                    if (liveTargetLayer is TextLayer) {
-                        detectTapGestures(
-                            onTap = {
-                                // Selection happens immediately on touch-down; consume release tap to avoid empty-canvas deselection
-                            },
-                            onDoubleTap = {
-                                if (directTouchState?.suppressTapUntilAllUp != true) {
-                                    liveOnLayerDoubleTapped(interactiveTargetId)
-                                }
-                            }
-                        )
-                    } else {
-                        detectTapGestures(
-                            onTap = {
-                                // Selection happens immediately on touch-down; consume release tap to avoid empty-canvas deselection
-                            }
-                        )
-                    }
-                }
                 .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
                     if (effectiveLocked) return@pointerInput
-                    detectSmoothAxisLockedMoveOrPinchZoom(
+                    detectTwoStageLayerMoveZoomAndTap(
+                        interactiveTargetId = interactiveTargetId,
                         density = density,
-                        canTransform = isTargetInSelectionMode,
-                        screenDeltaConverter = { localDelta ->
-                            val t = liveTargetLayer
-                            val c = liveChildLayer
-                            val sx = t.scale * t.stretchX * if (parentGroup != null) c.scale * c.stretchX else 1f
-                            val sy = t.scale * t.stretchY * if (parentGroup != null) c.scale * c.stretchY else 1f
-                            val totalRotDeg = t.rotationDeg + if (parentGroup != null) c.rotationDeg else 0f
-                            val unscaledX = localDelta.x * sx
-                            val unscaledY = localDelta.y * sy
-                            val rad = Math.toRadians(totalRotDeg.toDouble())
-                            val dxCanvasPx = (unscaledX * cos(rad) - unscaledY * sin(rad)).toFloat()
-                            val dyCanvasPx = (unscaledX * sin(rad) + unscaledY * cos(rad)).toFloat()
-                            val safeCanvasZ = liveCanvasZoom.coerceAtLeast(1e-5f)
-                            Offset(dxCanvasPx * safeCanvasZ, dyCanvasPx * safeCanvasZ)
-                        },
-                        onGestureStart = {
-                            onBeginTransformTransaction()
-                        },
+                        directTouchState = directTouchState,
+                        isTargetSelectedProvider = isTargetCurrentlySelected,
+                        isTextLayerProvider = { liveIsTextLayer },
+                        screenDeltaConverter = layerScreenDeltaConverter,
+                        onTapCompleted = { liveOnLayerTapped(interactiveTargetId) },
+                        onDoubleTapCompleted = { liveOnLayerDoubleTapped(interactiveTargetId) },
+                        onGestureStart = { onBeginTransformTransaction() },
                         onGestureEnd = { onEndTransformTransaction() },
                         onAxisMove = { screenDx, screenDy ->
                             if (!liveLocks.positionLocked) {
@@ -1375,44 +1431,34 @@ private fun RenderCanvasLayerNode(
                         if (effectiveLocked) return@pointerInput
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (directTouchState == null || directTouchState.activeLayerId == null) {
-                                directTouchState?.activeLayerId = interactiveTargetId
-                                if (!isTargetInSelectionMode()) {
-                                    directTouchState?.instantSelectedLayerId = interactiveTargetId
-                                    liveOnLayerTapped(interactiveTargetId)
+                            val state = directTouchState ?: return@awaitEachGesture
+                            val pressedNow = currentEvent.changes.count { it.pressed }
+                            if (pressedNow >= 2) {
+                                state.suppressTapUntilAllUp = true
+                                state.maxSimultaneousPointers = maxOf(state.maxSimultaneousPointers, pressedNow)
+                            }
+                            if (state.activeTouchTargetId == null && state.maxSimultaneousPointers <= 1 && !state.claimedByHandle) {
+                                state.activeTouchTargetId = interactiveTargetId
+                                val alreadySelected = interactiveTargetId == state.sessionStartSelectedId ||
+                                    interactiveTargetId in state.sessionStartSelectedSet
+                                if (alreadySelected && state.latchedTransformLayerId == null) {
+                                    state.latchedTransformLayerId = interactiveTargetId
                                 }
                             }
                         }
                     }
-                    .pointerInput(interactiveTargetId, isEyedropperActive, liveTargetLayer is TextLayer) {
-                        if (liveTargetLayer is TextLayer) {
-                            detectTapGestures(
-                                onTap = {
-                                    // Selection happens immediately on touch-down; consume release tap to avoid empty-canvas deselection
-                                },
-                                onDoubleTap = {
-                                    if (directTouchState?.suppressTapUntilAllUp != true) {
-                                        liveOnLayerDoubleTapped(interactiveTargetId)
-                                    }
-                                }
-                            )
-                        } else {
-                            detectTapGestures(
-                                onTap = {
-                                    // Selection happens immediately on touch-down; consume release tap to avoid empty-canvas deselection
-                                }
-                            )
-                        }
-                    }
                     .pointerInput(interactiveTargetId, effectiveLocked, canvasWpx, canvasHpx) {
                         if (effectiveLocked) return@pointerInput
-                        detectSmoothAxisLockedMoveOrPinchZoom(
+                        detectTwoStageLayerMoveZoomAndTap(
+                            interactiveTargetId = interactiveTargetId,
                             density = density,
-                            canTransform = isTargetInSelectionMode,
+                            directTouchState = directTouchState,
+                            isTargetSelectedProvider = isTargetCurrentlySelected,
+                            isTextLayerProvider = { liveIsTextLayer },
                             screenDeltaConverter = { it },
-                            onGestureStart = {
-                                onBeginTransformTransaction()
-                            },
+                            onTapCompleted = { liveOnLayerTapped(interactiveTargetId) },
+                            onDoubleTapCompleted = { liveOnLayerDoubleTapped(interactiveTargetId) },
+                            onGestureStart = { onBeginTransformTransaction() },
                             onGestureEnd = { onEndTransformTransaction() },
                             onAxisMove = { screenDx, screenDy ->
                                 if (!liveLocks.positionLocked) {
@@ -4279,11 +4325,20 @@ private fun PositionCornerHandlesOverlay(
             drawContext.canvas.restore()
         }
 
+        val touchState = LocalDirectTouchLayerState.current
+
         // Top-Left Corner: Delete (Cross)
         Box(
             modifier = Modifier
                 .offset(x = tlDpX - hitW * 0.5f, y = topDpY - hitH * 0.5f)
                 .size(width = hitW, height = hitH)
+                .pointerInput("position_delete_claim", targetLayer.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touchState?.claimedByHandle = true
+                        touchState?.suppressTapUntilAllUp = true
+                    }
+                }
                 .clickable { onDeleteLayer(liveLayer.id) }
                 .testTag("position_corner_delete"),
             contentAlignment = Alignment.Center
@@ -4314,6 +4369,13 @@ private fun PositionCornerHandlesOverlay(
             modifier = Modifier
                 .offset(x = trDpX - hitW * 0.5f, y = topDpY - hitH * 0.5f)
                 .size(width = hitW, height = hitH)
+                .pointerInput("position_rotate_claim", targetLayer.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touchState?.claimedByHandle = true
+                        touchState?.suppressTapUntilAllUp = true
+                    }
+                }
                 .pointerInput("position_rotate", targetLayer.id, trX, topY) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -4384,6 +4446,13 @@ private fun PositionCornerHandlesOverlay(
             modifier = Modifier
                 .offset(x = tlDpX - hitW * 0.5f, y = botDpY - hitH * 0.5f)
                 .size(width = hitW, height = hitH)
+                .pointerInput("position_flip_claim", targetLayer.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touchState?.claimedByHandle = true
+                        touchState?.suppressTapUntilAllUp = true
+                    }
+                }
                 .clickable { onFlipHorizontalLayer(liveLayer.id) }
                 .testTag("position_corner_flip"),
             contentAlignment = Alignment.Center
@@ -4414,6 +4483,13 @@ private fun PositionCornerHandlesOverlay(
             modifier = Modifier
                 .offset(x = trDpX - hitW * 0.5f, y = botDpY - hitH * 0.5f)
                 .size(width = hitW, height = hitH)
+                .pointerInput("position_zoom_claim", targetLayer.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touchState?.claimedByHandle = true
+                        touchState?.suppressTapUntilAllUp = true
+                    }
+                }
                 .pointerInput("position_zoom", targetLayer.id, brX, botY) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -5164,10 +5240,18 @@ private fun StretchDragHandle(
     val liveOnStretchDelta by rememberUpdatedState(onStretchDelta)
     val hitW = (40f / sx).dp
     val hitH = (40f / sy).dp
+    val touchState = LocalDirectTouchLayerState.current
     Box(
         modifier = Modifier
             .offset(x = xDp - hitW * 0.5f, y = yDp - hitH * 0.5f)
             .size(width = hitW, height = hitH)
+            .pointerInput(tag, layerId, "stretchClaim") {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    touchState?.claimedByHandle = true
+                    touchState?.suppressTapUntilAllUp = true
+                }
+            }
             .pointerInput(tag, layerId) {
                 detectScaleAwareDragGestures(
                     effectiveScaleProvider = {
@@ -5270,59 +5354,147 @@ private fun computeEffectiveNormalizedRect(
     )
 }
 
+private val LocalDirectTouchLayerState = compositionLocalOf<DirectTouchLayerState?> { null }
+
 /**
- * Smooth, Strictly Axis-Locked 1-Finger Move + 2-Finger Pinch Zoom Only:
- * - 1 finger moves smoothly 1:1 with finger velocity while strictly locked onto ONE cardinal direction
- *   (Horizontal OR Vertical; never diagonal / two axes simultaneously).
- * - 2 fingers scale/zoom ONLY (rotation and 2-finger pan are completely disabled).
+ * Coordinates two-stage touch ownership across Viewport Initial, Layer HitBox Main, and Handles:
+ * - Stage 1 (First Tap — Selection Only): Selection never activates on pointer down and never changes
+ *   until ALL active pointers are released as a valid single-finger tap within touchSlop.
+ * - Stage 2 (Subsequent Gesture — Transformation): Transformation only activates when the gesture
+ *   session starts on an object that is ALREADY selected, and remains locked to that object's identity.
  */
 private class DirectTouchLayerState {
-    var activeLayerId: String? = null
-    var instantSelectedLayerId: String? = null
+    var gestureToken: Long = 0L
+    var sessionStartSelectedId: String? = null
+    var sessionStartSelectedSet: Set<String> = emptySet()
+    var activeTouchTargetId: String? = null
+    var latchedTransformLayerId: String? = null
+    var claimedByHandle: Boolean = false
     var suppressTapUntilAllUp: Boolean = false
+    var maxSimultaneousPointers: Int = 0
+    var lastTapLayerId: String? = null
+    var lastTapUptimeMillis: Long = 0L
+
+    fun beginNewGestureSession(
+        selectedId: String?,
+        selectedSet: Set<String>
+    ) {
+        gestureToken += 1L
+        sessionStartSelectedId = selectedId
+        sessionStartSelectedSet = selectedSet
+        activeTouchTargetId = null
+        latchedTransformLayerId = null
+        claimedByHandle = false
+        suppressTapUntilAllUp = false
+        maxSimultaneousPointers = 1
+    }
 }
 
-private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
+private suspend fun PointerInputScope.detectTwoStageLayerMoveZoomAndTap(
+    interactiveTargetId: String,
     density: Float,
-    canTransform: () -> Boolean = { true },
+    directTouchState: DirectTouchLayerState?,
+    isTargetSelectedProvider: () -> Boolean,
+    isTextLayerProvider: () -> Boolean,
     screenDeltaConverter: (localDelta: Offset) -> Offset,
+    onTapCompleted: () -> Unit,
+    onDoubleTapCompleted: () -> Unit,
     onGestureStart: () -> Unit,
     onGestureEnd: () -> Unit,
     onAxisMove: (screenDx: Float, screenDy: Float) -> Unit,
     onTwoFingerZoom: (zoomFactor: Float) -> Unit
 ) {
     val safeDensity = density.coerceAtLeast(1f)
-    val initialSlopScreenPx = maxOf(viewConfiguration.touchSlop, 8f * safeDensity)
+    val tapSlopPx = viewConfiguration.touchSlop
+    val initialSlopScreenPx = maxOf(tapSlopPx, 8f * safeDensity)
     val axisSwitchThresholdPx = (10f * safeDensity).coerceAtLeast(8f)
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        val touchState = directTouchState
+        val sessionToken = touchState?.gestureToken ?: -1L
+        val canTransformThisGesture = if (touchState != null) {
+            (touchState.latchedTransformLayerId == interactiveTargetId) ||
+                (touchState.activeTouchTargetId == interactiveTargetId &&
+                    (interactiveTargetId == touchState.sessionStartSelectedId ||
+                        interactiveTargetId in touchState.sessionStartSelectedSet))
+        } else {
+            isTargetSelectedProvider()
+        }
+
+        val downLocalPos = down.position
         var activeId = down.id
-        var pastTouchSlop = false
+        var maxPointersObserved = currentEvent.changes.count { it.pressed }.coerceAtLeast(1)
+        var exceededTapSlop = false
+        var anyConsumedBeforeRelease = down.isConsumed
+        var pastTransformSlop = false
         var gestureStarted = false
-        var wasMultiTouch = false
+        var wasMultiTouch = maxPointersObserved >= 2
+        if (wasMultiTouch) {
+            exceededTapSlop = true
+            touchState?.suppressTapUntilAllUp = true
+            touchState?.lastTapLayerId = null
+        }
+
         var lockedAxis = DragAxis.NONE
         var overSlopScreenX = 0f
         var overSlopScreenY = 0f
         var switchAccumPerpPx = 0f
         var prevPinchIds = emptySet<PointerId>()
         var prevPinchSpan: Float? = null
+        var lastEvent: androidx.compose.ui.input.pointer.PointerEvent? = null
 
         try {
             while (true) {
                 val event = awaitPointerEvent()
+                lastEvent = event
                 val pressedChanges = event.changes.filter { it.pressed }
                 val pressedCount = pressedChanges.size
-                if (pressedCount == 0) break
+                if (pressedCount > maxPointersObserved) {
+                    maxPointersObserved = pressedCount
+                }
+                if (pressedCount >= 2 || (touchState?.maxSimultaneousPointers ?: 1) >= 2) {
+                    wasMultiTouch = true
+                    exceededTapSlop = true
+                    touchState?.suppressTapUntilAllUp = true
+                    touchState?.lastTapLayerId = null
+                }
+                if (touchState != null && touchState.gestureToken != sessionToken) {
+                    exceededTapSlop = true
+                }
+
+                val primaryTrack = event.changes.firstOrNull { it.id == down.id }
+                if (primaryTrack != null) {
+                    val stepDist = screenDeltaConverter(primaryTrack.position - primaryTrack.previousPosition).getDistance()
+                    val dispFromDown = screenDeltaConverter(primaryTrack.position - downLocalPos).getDistance()
+                    if (dispFromDown >= tapSlopPx || stepDist >= tapSlopPx) {
+                        exceededTapSlop = true
+                        touchState?.suppressTapUntilAllUp = true
+                        touchState?.lastTapLayerId = null
+                    }
+                }
+
+                // Stage 1 Rule: Wait strictly until ALL active pointers have been released.
+                if (pressedCount == 0) {
+                    break
+                }
+
+                if (event.changes.any { it.isConsumed }) {
+                    anyConsumedBeforeRelease = true
+                }
+
+                // Stage 1 Rule: Never move, zoom, rotate, resize, or transform an unselected object during its selection touch.
+                if (!canTransformThisGesture) {
+                    continue
+                }
 
                 if (pressedCount >= 2) {
                     lockedAxis = DragAxis.NONE
                     overSlopScreenX = 0f
                     overSlopScreenY = 0f
                     switchAccumPerpPx = 0f
-                    pastTouchSlop = false
-                    wasMultiTouch = true
-                    if (canTransform() && event.changes.none { it.isConsumed }) {
+                    pastTransformSlop = false
+                    if (event.changes.none { it.isConsumed }) {
                         val curIds = pressedChanges.mapTo(HashSet()) { it.id }
                         var sumX = 0f
                         var sumY = 0f
@@ -5366,22 +5538,20 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                 prevPinchIds = emptySet()
                 prevPinchSpan = null
 
-                // Single finger active:
-                // If viewport Initial pass consumed it (e.g. 2nd finger down outside hitbox),
-                // stay in standby until 2nd finger lifts so we can resume 1-finger move cleanly.
+                // If Viewport Initial pass consumed multi-touch events while 2nd finger lifted,
+                // wait seamlessly until unconsumed before resuming 1-finger move.
                 if (event.changes.any { it.isConsumed && it.pressed }) {
                     lockedAxis = DragAxis.NONE
                     overSlopScreenX = 0f
                     overSlopScreenY = 0f
                     switchAccumPerpPx = 0f
-                    pastTouchSlop = false
+                    pastTransformSlop = false
                     wasMultiTouch = true
                     continue
                 }
 
                 val remaining = event.changes.firstOrNull { it.id == activeId && it.pressed }
-                    ?: event.changes.firstOrNull { it.pressed }
-                    ?: break
+                    ?: pressedChanges.first()
 
                 if (wasMultiTouch) {
                     wasMultiTouch = false
@@ -5390,16 +5560,7 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                     overSlopScreenX = 0f
                     overSlopScreenY = 0f
                     switchAccumPerpPx = 0f
-                    pastTouchSlop = false
-                    continue
-                }
-
-                if (!canTransform()) {
-                    lockedAxis = DragAxis.NONE
-                    overSlopScreenX = 0f
-                    overSlopScreenY = 0f
-                    switchAccumPerpPx = 0f
-                    pastTouchSlop = false
+                    pastTransformSlop = false
                     continue
                 }
 
@@ -5407,11 +5568,14 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                 if (localDelta == Offset.Zero) continue
                 val screenDelta = screenDeltaConverter(localDelta)
 
-                if (!pastTouchSlop) {
+                if (!pastTransformSlop) {
                     overSlopScreenX += screenDelta.x
                     overSlopScreenY += screenDelta.y
                     if (hypot(overSlopScreenX, overSlopScreenY) >= initialSlopScreenPx) {
-                        pastTouchSlop = true
+                        pastTransformSlop = true
+                        exceededTapSlop = true
+                        touchState?.suppressTapUntilAllUp = true
+                        touchState?.lastTapLayerId = null
                         if (!gestureStarted) {
                             gestureStarted = true
                             onGestureStart()
@@ -5465,6 +5629,35 @@ private suspend fun PointerInputScope.detectSmoothAxisLockedMoveOrPinchZoom(
                         }
                         DragAxis.NONE -> Unit
                     }
+                }
+            }
+
+            val suppressTap = touchState?.suppressTapUntilAllUp == true
+            val isOtherLayerOwningSession = touchState?.activeTouchTargetId != null &&
+                touchState.activeTouchTargetId != interactiveTargetId
+            val isValidCompletedTap = !gestureStarted &&
+                !pastTransformSlop &&
+                !wasMultiTouch &&
+                maxPointersObserved == 1 &&
+                !exceededTapSlop &&
+                !anyConsumedBeforeRelease &&
+                !suppressTap &&
+                !isOtherLayerOwningSession
+
+            if (isValidCompletedTap) {
+                lastEvent?.changes?.forEach { it.consume() }
+                val upUptime = lastEvent?.changes?.maxOfOrNull { it.uptimeMillis } ?: android.os.SystemClock.uptimeMillis()
+                val isDoubleTap = isTextLayerProvider() &&
+                    touchState != null &&
+                    touchState.lastTapLayerId == interactiveTargetId &&
+                    (upUptime - touchState.lastTapUptimeMillis) in 0L..viewConfiguration.doubleTapTimeoutMillis
+                if (isDoubleTap) {
+                    touchState?.lastTapLayerId = null
+                    onDoubleTapCompleted()
+                } else {
+                    touchState?.lastTapLayerId = interactiveTargetId
+                    touchState?.lastTapUptimeMillis = upUptime
+                    onTapCompleted()
                 }
             }
         } finally {

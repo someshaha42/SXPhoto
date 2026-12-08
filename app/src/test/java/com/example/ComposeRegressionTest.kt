@@ -2467,7 +2467,7 @@ class ComposeRegressionTest {
     }
 
     @Test
-    fun touchDownImmediatelySelectsObjectAndUnselectedObjectsNeverMoveOrZoomUntilBackOrCanvasTap() {
+    fun twoStageTapSelectsOnlyAfterAllPointersReleaseAndNeverTransformsOnFirstTouch() {
         val vm = StudioViewModel(ApplicationProvider.getApplicationContext())
         var textId = ""
         var otherId = ""
@@ -2497,15 +2497,23 @@ class ComposeRegressionTest {
         composeRule.onNodeWithTag("selection_bounding_box_$textId").assertDoesNotExist()
         composeRule.onNodeWithTag("selection_bounding_box_$otherId").assertDoesNotExist()
 
-        // 1. When NO object is in selection mode, dragging or pinching on empty canvas moves/zooms NOTHING
+        // 1. When NO object is selected, dragging or pinching on empty canvas or unselected object moves/zooms/selects NOTHING
         composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
             down(Offset(width * 0.1f, height * 0.15f))
             moveBy(Offset(60f, 0f))
             up()
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
-            val c = Offset(width * 0.18f, height * 0.8f)
+        composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+            down(center)
+            moveBy(Offset(45f, 0f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Drag on unselected object must NOT select it", null, vm.document.value.selectedLayerId)
+
+        composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+            val c = center
             down(0, c + Offset(-20f, 0f))
             down(1, c + Offset(20f, 0f))
             moveTo(0, c + Offset(-60f, 0f))
@@ -2515,6 +2523,8 @@ class ComposeRegressionTest {
             up(1)
         }
         composeRule.waitForIdle()
+        assertEquals("Multi-touch pinch on unselected object must NOT select it", null, vm.document.value.selectedLayerId)
+
         val firstBefore = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
         val otherBefore = StudioViewModel.findLayerRecursive(vm.document.value.layers, otherId) as TextLayer
         assertEquals(0f, firstBefore.offsetXNorm, 0.0001f)
@@ -2522,16 +2532,35 @@ class ComposeRegressionTest {
         assertEquals(-0.32f, otherBefore.offsetYNorm, 0.0001f)
         assertEquals(1f, otherBefore.scale, 0.0001f)
 
-        // 2. Touching down on object IMMEDIATELY enters selection mode BEFORE finger release
+        // 2. STAGE 1: Touching down on unselected object (with small sub-slop jitter) must NOT select or move until released
         composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
             down(center)
+            moveBy(Offset(2f, 1f))
         }
         composeRule.waitForIdle()
-        assertEquals("Finger contact alone must immediately select object without waiting for release", textId, vm.document.value.selectedLayerId)
-        composeRule.onNodeWithTag("selection_bounding_box_$textId").assertIsDisplayed()
+        assertEquals(
+            "Selection must NOT activate on pointer down before release",
+            null,
+            vm.document.value.selectedLayerId
+        )
+        composeRule.onNodeWithTag("selection_bounding_box_$textId").assertDoesNotExist()
 
-        // Dragging while finger stays down moves ONLY the selected object; unselected object stays completely frozen
+        // Complete the tap by lifting the pointer -> NOW Stage 1 selects the object with zero transform
         composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Completed valid first tap must select object", textId, vm.document.value.selectedLayerId)
+        composeRule.onNodeWithTag("selection_bounding_box_$textId").assertIsDisplayed()
+        val afterFirstTap = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
+        assertEquals("First tap must NOT move X", 0f, afterFirstTap.offsetXNorm, 0.0001f)
+        assertEquals("First tap must NOT move Y", 0f, afterFirstTap.offsetYNorm, 0.0001f)
+        assertEquals("First tap must NOT zoom", 1f, afterFirstTap.scale, 0.0001f)
+        assertEquals("First tap must NOT rotate", 0f, afterFirstTap.rotationDeg, 0.0001f)
+
+        // 3. STAGE 2: Subsequent drag moves ONLY the selected object; unselected object stays frozen
+        composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+            down(center)
             moveBy(Offset(45f, 4f))
             moveBy(Offset(45f, 4f))
             up()
@@ -2545,28 +2574,46 @@ class ComposeRegressionTest {
         assertEquals("Unselected object X must remain untouched", 0f, untouchedOther.offsetXNorm, 0.0001f)
         assertEquals("Unselected object Y must remain untouched", -0.32f, untouchedOther.offsetYNorm, 0.0001f)
         assertEquals("Unselected object scale must remain untouched", 1f, untouchedOther.scale, 0.0001f)
-        assertEquals("Selected object must remain selected after finger lift", textId, vm.document.value.selectedLayerId)
+        assertEquals("Selected object must remain selected after gesture lift", textId, vm.document.value.selectedLayerId)
 
-        // 3. Touching down on another object immediately switches selection on contact
+        // 4. Touching down on another object must NOT switch selection while pressed; dragging it keeps original selection
         composeRule.onNodeWithTag("layer_hit_box_$otherId", useUnmergedTree = true).performTouchInput {
             down(center)
         }
         composeRule.waitForIdle()
-        assertEquals("Touch-down on second object must immediately select it", otherId, vm.document.value.selectedLayerId)
+        assertEquals(
+            "Pointer down on another object must keep current object selected",
+            textId,
+            vm.document.value.selectedLayerId
+        )
         composeRule.onNodeWithTag("layer_hit_box_$otherId", useUnmergedTree = true).performTouchInput {
+            moveBy(Offset(40f, 0f))
             up()
         }
         composeRule.waitForIdle()
-        assertEquals(otherId, vm.document.value.selectedLayerId)
+        assertEquals(
+            "Dragging another object must NOT switch selection or move it",
+            textId,
+            vm.document.value.selectedLayerId
+        )
+        val stillUntouchedOther = StudioViewModel.findLayerRecursive(vm.document.value.layers, otherId) as TextLayer
+        assertEquals(0f, stillUntouchedOther.offsetXNorm, 0.0001f)
 
-        // 4. Quick tap on empty canvas space deselects cleanly
+        // Completing a valid tap on second object switches selection cleanly on release
+        composeRule.onNodeWithTag("layer_hit_box_$otherId", useUnmergedTree = true).performTouchInput {
+            click(center)
+        }
+        composeRule.waitForIdle()
+        assertEquals("Completed valid tap on second object must select it", otherId, vm.document.value.selectedLayerId)
+
+        // 5. Quick tap on empty canvas deselects cleanly
         composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
             click(Offset(width * 0.1f, height * 0.15f))
         }
         composeRule.waitForIdle()
         assertEquals("Quick tap on empty canvas must deselect selected layer", null, vm.document.value.selectedLayerId)
 
-        // 5. Re-select by touching down, then verify Back press/gesture deselects without exiting editor
+        // 6. Re-select by completed tap, then verify Back press/gesture deselects without exiting editor
         composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
             click(center)
         }

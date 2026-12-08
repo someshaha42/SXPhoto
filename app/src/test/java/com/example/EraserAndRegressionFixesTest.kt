@@ -765,7 +765,7 @@ class EraserAndRegressionFixesTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun unselectedObjectSupportsOneFingerMoveThenTwoFingerZoomThenResumeOneFingerMove() {
+    fun twoStageSelectedObjectSupportsOneFingerMoveThenTwoFingerZoomThenResumeOneFingerMove() {
         val vm = StudioViewModel(context as android.app.Application)
         var textId = ""
         composeRule.runOnUiThread {
@@ -799,14 +799,37 @@ class EraserAndRegressionFixesTest {
             composeRule.waitForIdle()
             assertEquals(null, vm.document.value.selectedLayerId)
 
-            // Hold 1st finger on unselected object -> drag -> add 2nd finger & pinch zoom (position stays fixed!) -> lift 2nd finger -> move with remaining 1st finger
+            // Dragging unselected object does NOT move or select it
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                down(center)
+                moveBy(Offset(40f, 0f))
+                up()
+            }
+            composeRule.waitForIdle()
+            assertEquals("Drag on unselected object must leave it unselected", null, vm.document.value.selectedLayerId)
+            val snapAfterIgnoredDrag = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
+            assertEquals("Drag on unselected object must NOT move it", 0f, snapAfterIgnoredDrag.offsetXNorm, 0.0001f)
+
+            // STAGE 1: Complete valid first tap -> selects object on release with zero transform
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                down(center)
+            }
+            composeRule.waitForIdle()
+            assertEquals("Pointer down must not select before release", null, vm.document.value.selectedLayerId)
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                up()
+            }
+            composeRule.waitForIdle()
+            assertEquals("Completed first tap must select object", textId, vm.document.value.selectedLayerId)
+            timeline.clear()
+
+            // STAGE 2: Drag 1st finger on selected object -> add 2nd finger & pinch zoom -> lift 2nd finger -> resume 1st finger move
             composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
                 val p1 = center + Offset(-20f, 0f)
                 val p2 = center + Offset(20f, 0f)
                 down(0, p1)
                 moveBy(0, Offset(40f, 0f))
                 moveBy(0, Offset(20f, 0f))
-                // Second finger touches down and spreads outward to zoom (even shifting both fingers asymmetrically should NOT pan position)
                 down(1, p2)
                 moveTo(0, currentPosition(0)!! + Offset(-25f, -5f))
                 moveTo(1, p2 + Offset(55f, 5f))
@@ -814,7 +837,6 @@ class EraserAndRegressionFixesTest {
                 moveTo(0, currentPosition(0)!! + Offset(-20f, 0f))
                 moveTo(1, currentPosition(1)!! + Offset(40f, 0f))
                 move()
-                // Lift 2nd finger while 1st finger stays down, then drag horizontally again
                 up(1)
                 moveBy(0, Offset(45f, 0f))
                 moveBy(0, Offset(45f, 0f))
@@ -822,25 +844,24 @@ class EraserAndRegressionFixesTest {
             }
             composeRule.waitForIdle()
 
-            // Verify chronological timeline across Stages 1, 2, 3:
             val firstZoomIdx = timeline.indexOfFirst { it.scale > 1.001f }
             val lastZoomIdx = timeline.indexOfLast { idxSnap ->
                 val idx = timeline.indexOf(idxSnap)
                 idx > 0 && kotlin.math.abs(idxSnap.scale - timeline[idx - 1].scale) > 0.001f
             }
-            assertTrue("Stage 2 (2-finger zoom) must produce scale > 1.05f (timeline=$timeline)", firstZoomIdx > 0 && timeline.last().scale > 1.05f)
+            assertTrue("2-finger zoom stage must produce scale > 1.05f (timeline=$timeline)", firstZoomIdx > 0 && timeline.last().scale > 1.05f)
             val prePinchSnap = timeline[firstZoomIdx - 1]
-            assertTrue("Stage 1 (1st-finger drag) must move X before 2nd finger touches down (prePinch=$prePinchSnap)", prePinchSnap.x > 0.01f)
-            assertEquals("Stage 1 horizontal drag must lock Y=0", 0f, prePinchSnap.y, 0.0005f)
+            assertTrue("1st-finger drag must move X before 2nd finger touches down (prePinch=$prePinchSnap)", prePinchSnap.x > 0.01f)
+            assertEquals("1st-finger horizontal drag must lock Y=0", 0f, prePinchSnap.y, 0.0005f)
 
             for (i in firstZoomIdx..lastZoomIdx) {
                 if (kotlin.math.abs(timeline[i].scale - timeline[i - 1].scale) > 0.0001f) {
                     assertTrue(
-                        "2-finger zoom step #$i Y must stay smoothly anchored without sudden jump (y=${timeline[i].y})",
+                        "2-finger zoom step #$i Y must stay smoothly anchored (y=${timeline[i].y})",
                         timeline[i].y in -0.22f..0.05f
                     )
                     assertTrue(
-                        "2-finger zoom step #$i X must stay within finite canvas bounds without negative flip (x=${timeline[i].x})",
+                        "2-finger zoom step #$i X must stay within canvas bounds (x=${timeline[i].x})",
                         timeline[i].x in -0.002f..0.25f
                     )
                 }
@@ -849,17 +870,12 @@ class EraserAndRegressionFixesTest {
             val endOfPinchX = timeline[lastZoomIdx].x
             val finalSnap = timeline.last()
             assertTrue(
-                "Stage 3 (resumed 1-finger move after lifting 2nd finger) must shift X further (finalX=${finalSnap.x}, endOfPinchX=$endOfPinchX)",
+                "Resumed 1-finger move after lifting 2nd finger must shift X further (finalX=${finalSnap.x}, endOfPinchX=$endOfPinchX)",
                 finalSnap.x > endOfPinchX + 0.02f
-            )
-            assertEquals(
-                "Touching down on object must select it immediately (timeline=$timeline)",
-                textId,
-                timeline.firstOrNull { it.selectedId != null }?.selectedId
             )
             assertEquals("Object must remain selected throughout drag+pinch+resume+lift", textId, finalSnap.selectedId)
 
-            // Stage 4: Tapping empty canvas deselects, and touching down again immediately re-selects
+            // Tapping empty canvas deselects, and touching down again does not re-select until release
             composeRule.onNodeWithTag("editor_canvas_viewport").performTouchInput {
                 click(Offset(width * 0.1f, height * 0.15f))
             }
@@ -870,12 +886,12 @@ class EraserAndRegressionFixesTest {
                 down(center)
             }
             composeRule.waitForIdle()
-            assertEquals("Touching down on object must select it immediately without waiting for release", textId, vm.document.value.selectedLayerId)
+            assertEquals("Touching down on object must wait for release before selecting", null, vm.document.value.selectedLayerId)
             composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
                 up()
             }
             composeRule.waitForIdle()
-            assertEquals("Object must remain selected after release", textId, vm.document.value.selectedLayerId)
+            assertEquals("Completed tap must select object", textId, vm.document.value.selectedLayerId)
         } finally {
             collectJob.cancel()
         }
@@ -883,7 +899,7 @@ class EraserAndRegressionFixesTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun stationaryHoldOnUnselectedObjectTransitionsToPinchZoomThenResumeMoveAndStaysUnselected() {
+    fun stationaryHoldPlusSecondFingerOnUnselectedNeverSelectsWhileSelectedTransitionsCleanly() {
         val vm = StudioViewModel(context as android.app.Application)
         var textId = ""
         composeRule.runOnUiThread {
@@ -916,7 +932,35 @@ class EraserAndRegressionFixesTest {
             }
             composeRule.waitForIdle()
 
-            // Hold 1st finger WITHOUT dragging -> add 2nd finger -> spread to zoom (zero pan!) -> lift 2nd finger -> drag remaining 1st finger -> lift
+            // Multi-touch starting on UNSELECTED object (hold 1st finger -> add 2nd -> pinch -> lift 2nd -> lift 1st) must NOT zoom, move, or select!
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                val p1 = center + Offset(-20f, 0f)
+                val p2 = center + Offset(20f, 0f)
+                down(0, p1)
+                advanceEventTime(100L)
+                down(1, p2)
+                moveTo(0, currentPosition(0)!! + Offset(-30f, 0f))
+                moveTo(1, p2 + Offset(50f, 0f))
+                move()
+                up(1)
+                advanceEventTime(60L)
+                up(0)
+            }
+            composeRule.waitForIdle()
+            assertEquals("Multi-touch pinch on unselected object must NOT select it even after releasing last finger", null, vm.document.value.selectedLayerId)
+            val frozenUnselected = StudioViewModel.findLayerRecursive(vm.document.value.layers, textId) as TextLayer
+            assertEquals(1f, frozenUnselected.scale, 0.0001f)
+            assertEquals(0f, frozenUnselected.offsetXNorm, 0.0001f)
+
+            // Now complete a valid Stage 1 tap -> enters selection cleanly
+            composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
+                click(center)
+            }
+            composeRule.waitForIdle()
+            assertEquals(textId, vm.document.value.selectedLayerId)
+            timeline.clear()
+
+            // Stage 2: Hold 1st finger -> add 2nd finger -> spread to zoom -> lift 2nd finger -> drag 1st finger -> lift
             composeRule.onNodeWithTag("layer_hit_box_$textId", useUnmergedTree = true).performTouchInput {
                 val p1 = center + Offset(-20f, 0f)
                 val p2 = center + Offset(20f, 0f)
@@ -937,19 +981,19 @@ class EraserAndRegressionFixesTest {
                 val idx = timeline.indexOf(idxSnap)
                 idx > 0 && kotlin.math.abs(idxSnap.scale - timeline[idx - 1].scale) > 0.001f
             }
-            assertTrue("2nd finger after stationary hold must zoom (timeline=$timeline)", lastZoomIdx > 0 && timeline.last().scale > 1.05f)
+            assertTrue("2nd finger after stationary hold on selected object must zoom (timeline=$timeline)", lastZoomIdx > 0 && timeline.last().scale > 1.05f)
             for (i in 1..lastZoomIdx) {
                 assertTrue(
-                    "2-finger horizontal zoom step #$i Y must stay smoothly anchored without sudden jump (y=${timeline[i].y})",
+                    "2-finger horizontal zoom step #$i Y must stay smoothly anchored (y=${timeline[i].y})",
                     timeline[i].y in -0.25f..0.05f
                 )
                 assertTrue(
-                    "2-finger zoom step #$i X must stay smoothly anchored without sudden jump (x=${timeline[i].x})",
+                    "2-finger zoom step #$i X must stay smoothly anchored (x=${timeline[i].x})",
                     kotlin.math.abs(timeline[i].x) < 0.08f
                 )
             }
             assertTrue("Lifting 2nd finger must resume 1-finger move (final=${timeline.last()})", timeline.last().x > 0.02f)
-            assertEquals("Object must be in selection mode after touch-down+zoom+resumeMove+release", textId, timeline.last().selectedId)
+            assertEquals("Object must remain selected after hold+zoom+resumeMove+release", textId, timeline.last().selectedId)
         } finally {
             collectJob.cancel()
         }
