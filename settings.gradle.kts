@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PixelForge"
+rootProject.name = "FrameScope"
 
 include(":app")

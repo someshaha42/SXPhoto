@@ -239,8 +239,9 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Media3 dependencies commented out (offline photo-only editor)
-  // implementation(libs.androidx.media3.exoplayer)
+  // Media3 dependencies for FrameScope player and cropper
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.ui.compose)
   // implementation(libs.androidx.media3.ui)
   // implementation(libs.androidx.media3.transformer)
   // implementation(libs.androidx.media3.effect)

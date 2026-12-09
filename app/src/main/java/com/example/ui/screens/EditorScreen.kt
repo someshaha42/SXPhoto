@@ -412,14 +412,13 @@ fun EditorScreen(
                 val isPhotoSelected = selectedLayer is ImageLayer || isGroupPhotoMode
                 val visibleBottomToolCount = when {
                     isInTextMode -> listOf("dock_font", "dock_color", "dock_outline", "dock_texture")
-                    isPhotoSelected -> listOf("dock_color", "dock_texture", "dock_outline", "dock_draw")
+                    isPhotoSelected -> listOf("dock_color", "dock_texture", "dock_outline")
                     selectedLayer is GroupLayer -> emptyList()
-                    else -> listOf("dock_text_plus", "dock_draw")
+                    else -> listOf("dock_text_plus")
                 }.count { it !in settings.hiddenTabIds }
-                val isDrawModeActive = activeToolDrawer == ToolDrawerTab.DRAW
-                val hideBottomDockArea = isDrawModeActive
+                val isDrawModeActive = false
+                val hideBottomDockArea = false
                 val bottomBarReserveDp = when {
-                    isDrawModeActive -> 148.dp
                     visibleBottomToolCount > 0 -> 138.dp
                     else -> 96.dp
                 }
@@ -460,20 +459,18 @@ fun EditorScreen(
                         ) {
                             val hasSelection = selectedLayer != null
                             val topControls = buildList {
-                                if (deviceEnv.needsInAppBackButton) {
-                                    add(
-                                        TopBarControlSpec(
-                                            id = "top_back",
-                                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                                            label = "Back",
-                                            tag = "top_back_button",
-                                            onClick = {
-                                                viewModel.saveProjectToHistory(silent = true)
-                                                onNavigateBack()
-                                            }
-                                        )
+                                add(
+                                    TopBarControlSpec(
+                                        id = "top_back",
+                                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        label = "Back",
+                                        tag = "top_back_button",
+                                        onClick = {
+                                            viewModel.saveProjectToHistory(silent = true)
+                                            onNavigateBack()
+                                        }
                                     )
-                                }
+                                )
                                 add(
                                     TopBarControlSpec(
                                         id = "top_undo",
@@ -999,14 +996,6 @@ fun EditorScreen(
                                         selected = activeToolDrawer == ToolDrawerTab.OUTLINE,
                                         tag = "bottom_tool_outline",
                                         onClick = { viewModel.openToolDrawer(ToolDrawerTab.OUTLINE) }
-                                    ),
-                                    DockToolSpec(
-                                        id = "dock_draw",
-                                        icon = Icons.Rounded.Brush,
-                                        label = "Draw",
-                                        selected = activeToolDrawer == ToolDrawerTab.DRAW,
-                                        tag = "bottom_tool_draw",
-                                        onClick = { viewModel.enterDrawMode() }
                                     )
                                 )
                                 selectedLayer is GroupLayer -> emptyList()
@@ -1018,14 +1007,6 @@ fun EditorScreen(
                                         selected = isInlineTextEditing,
                                         tag = "bottom_tool_text_plus",
                                         onClick = { viewModel.startNewTextDraft() }
-                                    ),
-                                    DockToolSpec(
-                                        id = "dock_draw",
-                                        icon = Icons.Rounded.Brush,
-                                        label = "Draw",
-                                        selected = activeToolDrawer == ToolDrawerTab.DRAW,
-                                        tag = "bottom_tool_draw",
-                                        onClick = { viewModel.enterDrawMode() }
                                     )
                                 )
                             }.filter { it.id !in settings.hiddenTabIds }
